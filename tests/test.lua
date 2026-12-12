@@ -26,9 +26,11 @@ local wezterm = {
 package.preload.wezterm = function() return wezterm end
 package.path = "/nonexistent/?.lua"
 
+-- require() passes the module name and the file path to the chunk.
 local function load_plugin()
   handlers = {}
-  return assert(loadfile(root .. "/plugin/init.lua"))()
+  local path = root .. "/plugin/init.lua"
+  return assert(loadfile(path))("wezterm-media", path)
 end
 
 local function texts(elements)
@@ -40,6 +42,27 @@ local function texts(elements)
     end
   end
   return table.concat(out)
+end
+
+-- WezTerm's Lua state has no debug library; require() passes the module name
+-- and this file's path to the chunk, which is all the plugin may rely on.
+do
+  local saved_debug = debug
+  debug = nil -- luacheck: ignore
+  local path = root .. "/plugin/init.lua"
+  local ok, loaded = pcall(function()
+    return assert(loadfile(path))("wezterm-media", path)
+  end)
+  debug = saved_debug -- luacheck: ignore
+  assert(ok, "plugin must load without the debug library: " .. tostring(loaded))
+  local resolved = loaded.apply_to_config({}, { skip_handler = true, keys = false })
+  assert(resolved.helper_dir == root .. "/plugin/../helpers",
+    "helper directory must be derived from the path require() passes")
+
+  -- Loaders that pass nothing (dofile) still work where debug exists.
+  if saved_debug then
+    assert(type(assert(loadfile(path))()) == "table", "plugin must load without chunk arguments")
+  end
 end
 
 local status
@@ -166,6 +189,99 @@ assert(leader.keys[2].key == ">" and leader.keys[2].mods == "LEADER|SHIFT", "lea
 calls = {}
 leader.keys[1].action()
 assert(calls[1][1] == "/fixture/mediactl" and calls[1][2] == "togglePlayPause", "play/pause must call mediactl")
+
+-- Control characters in track metadata must not reach the status bar, where
+-- they would be read as escape sequences. Both query modes are covered.
+do
+  local hostile = "Evil\27[31m\27]0;x\7Tr\0ack\rB\tC\194\155D|Art\127ist\194\133|true|com.spotify.client"
+  local expected = "Evil [31m ]0;x Tr ack B C D — Art ist"
+  local function has_controls(value)
+    return value:find("[\0-\31\127]") ~= nil or value:find("\194[\128-\159]") ~= nil
+  end
+
+  media = load_plugin()
+  helper_output = hostile .. "\r\n"
+  local sanitized = texts(media.get_status_elements({
+    helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0, scroll_width = 200,
+  }))
+  assert(not has_controls(sanitized), "oneshot status must not contain control characters")
+  assert(sanitized:find(expected, 1, true), "control characters must become spaces: " .. sanitized)
+
+  media = load_plugin()
+  file = assert(io.open(out_path, "w"))
+  file:write(os.time() .. "\n" .. hostile .. "\n")
+  file:close()
+  sanitized = texts(media.get_status_elements({
+    helper_dir = "/fixture", cache_dir = cache_dir, scroll_width = 200,
+  }))
+  assert(not has_controls(sanitized), "watch status must not contain control characters")
+  assert(sanitized:find(expected, 1, true), "watch mode must sanitize too: " .. sanitized)
+  os.remove(out_path)
+end
+
+-- status_update_interval must stay an integer; WezTerm refuses to load a
+-- config where it is a float.
+for _, case in ipairs({
+  { 1000 / 2, 500 }, { 333.3, 333 }, { "750.5", 750 }, { 100.5, 250 }, { math.huge, 500 }, { 1000, 1000 },
+}) do
+  local interval_config = {}
+  media.apply_to_config(interval_config, { update_interval = case[1], skip_handler = true, keys = false })
+  assert(math.type(interval_config.status_update_interval) == "integer",
+    "status_update_interval must be an integer for update_interval=" .. tostring(case[1]))
+  assert(interval_config.status_update_interval == case[2],
+    "unexpected status_update_interval for update_interval=" .. tostring(case[1]))
+end
+
+-- A missing or non-executable helper makes WezTerm's process functions raise.
+-- That must not escape into update-status or a key binding: the rest of the
+-- status bar still renders and the failure is logged once.
+do
+  local saved_run, saved_background, saved_log =
+    wezterm.run_child_process, wezterm.background_child_process, wezterm.log_error
+  local logged = {}
+  wezterm.log_error = function(message) table.insert(logged, message) end
+  wezterm.run_child_process = function()
+    error("No such file or directory (os error 2)\nstack traceback:\n\t[C]: in ?", 0)
+  end
+  wezterm.background_child_process = wezterm.run_child_process
+
+  media = load_plugin()
+  local broken = media.apply_to_config({}, {
+    helper_dir = "/missing", helper_mode = "oneshot", refresh_interval = 0,
+    skip_handler = true, keys = false, show_date = true,
+  })
+  for _ = 1, 3 do
+    local ok, elements = pcall(media.get_status_elements, broken)
+    assert(ok, "missing helper must not raise in oneshot mode: " .. tostring(elements))
+    assert(texts(elements) == "Wed Nov 4 21:00", "date must still render when the helper is missing")
+  end
+  assert(#logged == 1, "missing helper must be logged once, got " .. #logged)
+  assert(logged[1] == "nowplaying helper failed: /missing/nowplaying: No such file or directory (os error 2)",
+    "unexpected oneshot log message: " .. logged[1])
+
+  media = load_plugin()
+  logged = {}
+  local broken_watch = media.apply_to_config({}, {
+    helper_dir = "/missing", cache_dir = cache_dir .. "/unstarted", skip_handler = true, keys = false,
+    show_date = true,
+  })
+  local ok, elements = pcall(media.get_status_elements, broken_watch)
+  assert(ok, "missing helper must not raise in watch mode: " .. tostring(elements))
+  assert(texts(elements) == "Wed Nov 4 21:00", "date must still render when the watcher cannot start")
+  assert(#logged == 1 and logged[1]:find("/missing/nowplaying: No such file", 1, true),
+    "watcher start failure must be logged")
+
+  local broken_keys = {}
+  media.setup_keys(broken_keys, "LEADER", { helper_dir = "/missing" })
+  logged = {}
+  ok = pcall(broken_keys.keys[1].action)
+  assert(ok, "missing mediactl must not raise from the key binding")
+  assert(#logged == 1 and logged[1]:find("play/pause failed: /missing/mediactl", 1, true),
+    "missing mediactl must be logged")
+
+  wezterm.run_child_process, wezterm.background_child_process, wezterm.log_error =
+    saved_run, saved_background, saved_log
+end
 
 os.execute("rm -rf '" .. cache_dir .. "'")
 print("ok")

@@ -3,8 +3,16 @@
 -- SPDX-License-Identifier: MIT
 
 local wezterm = require("wezterm")
-local source = debug.getinfo(1, "S").source:gsub("^@", "")
-local plugin_dir = assert(source:match("^(.*[/\\])"), "unable to determine plugin directory")
+
+-- WezTerm's Lua state has no `debug` library. require(), which
+-- wezterm.plugin.require uses, passes this file's path as the second chunk
+-- argument; debug.getinfo is only a fallback for loaders that pass nothing.
+local source = select(2, ...)
+if type(source) ~= "string" and type(debug) == "table" then
+  source = debug.getinfo(1, "S").source:gsub("^@", "")
+end
+local plugin_dir = assert(type(source) == "string" and source:match("^(.*[/\\])"),
+  "unable to determine plugin directory")
 local utils = dofile(plugin_dir .. "lib.lua")
 
 local M = {}
@@ -152,7 +160,11 @@ local function merge_opts(opts)
     end
   end
 
-  merged.update_interval = math.max(250, tonumber(merged.update_interval) or defaults.update_interval)
+  -- config.status_update_interval must be an integer: WezTerm rejects the
+  -- whole config for a float, even 500.0.
+  local update_interval = math.tointeger(
+    math.floor(tonumber(merged.update_interval) or defaults.update_interval))
+  merged.update_interval = math.max(250, update_interval or defaults.update_interval)
   merged.scroll_width = math.max(1, math.floor(tonumber(merged.scroll_width) or defaults.scroll_width))
   merged.scroll_speed = math.max(1, math.floor(tonumber(merged.scroll_speed) or defaults.scroll_speed))
   merged.refresh_interval = math.max(0, tonumber(merged.refresh_interval) or defaults.refresh_interval)
@@ -163,7 +175,12 @@ local function merge_opts(opts)
 end
 
 local function parse_now_playing(output)
-  local result = (output or ""):gsub("^%s*(.-)%s*$", "%1")
+  -- Track metadata is untrusted (any app or web page can set it) and the
+  -- status bar interprets escape sequences, so blank out C0/C1 controls.
+  local result = (output or "")
+    :gsub("[\0-\31\127]", " ")
+    :gsub("\194[\128-\159]", " ")
+    :gsub("^%s*(.-)%s*$", "%1")
   if result == "" then return nil end
 
   local title, artist, playing, bundle_id = result:match("^([^|]*)|([^|]*)|([^|]*)|(.*)$")
@@ -226,9 +243,18 @@ local function query_watch(cfg, now)
   -- Missing or stale: (re)start the watcher, at most every 10 seconds.
   if not state.spawned_at or now - state.spawned_at >= 10 then
     state.spawned_at = now
-    wezterm.background_child_process({
-      cfg.helper_dir .. "/nowplaying", "--watch", output_path, heartbeat_path, tostring(interval),
+    local helper = cfg.helper_dir .. "/nowplaying"
+    -- Raises when the helper is missing or not executable.
+    local ok, err = pcall(wezterm.background_child_process, {
+      helper, "--watch", output_path, heartbeat_path, tostring(interval),
     })
+    if ok then
+      helper_error_reported = false
+    elseif not helper_error_reported then
+      wezterm.log_error("nowplaying helper failed: " .. helper .. ": "
+        .. tostring(err):match("^[^\n]*"))
+      helper_error_reported = true
+    end
   end
   return nil
 end
