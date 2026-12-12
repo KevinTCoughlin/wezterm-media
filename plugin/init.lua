@@ -3,8 +3,16 @@
 -- SPDX-License-Identifier: MIT
 
 local wezterm = require("wezterm")
-local source = debug.getinfo(1, "S").source:gsub("^@", "")
-local plugin_dir = assert(source:match("^(.*[/\\])"), "unable to determine plugin directory")
+
+-- WezTerm's Lua state has no `debug` library. require(), which
+-- wezterm.plugin.require uses, passes this file's path as the second chunk
+-- argument; debug.getinfo is only a fallback for loaders that pass nothing.
+local source = select(2, ...)
+if type(source) ~= "string" and type(debug) == "table" then
+  source = debug.getinfo(1, "S").source:gsub("^@", "")
+end
+local plugin_dir = assert(type(source) == "string" and source:match("^(.*[/\\])"),
+  "unable to determine plugin directory")
 local utils = dofile(plugin_dir .. "lib.lua")
 
 local M = {}

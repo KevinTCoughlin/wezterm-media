@@ -42,6 +42,22 @@ local function texts(elements)
   return table.concat(out)
 end
 
+-- WezTerm's Lua state has no debug library; require() passes the module name
+-- and this file's path to the chunk, which is all the plugin may rely on.
+do
+  local saved_debug = debug
+  debug = nil -- luacheck: ignore
+  local path = root .. "/plugin/init.lua"
+  local ok, loaded = pcall(function()
+    return assert(loadfile(path))("wezterm-media", path)
+  end)
+  debug = saved_debug -- luacheck: ignore
+  assert(ok, "plugin must load without the debug library: " .. tostring(loaded))
+  local resolved = loaded.apply_to_config({}, { skip_handler = true, keys = false })
+  assert(resolved.helper_dir == root .. "/plugin/../helpers",
+    "helper directory must be derived from the path require() passes")
+end
+
 local status
 local window = {
   set_right_status = function(_, value) status = value end,
