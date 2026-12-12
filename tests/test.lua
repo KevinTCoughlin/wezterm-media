@@ -183,6 +183,35 @@ calls = {}
 leader.keys[1].action()
 assert(calls[1][1] == "/fixture/mediactl" and calls[1][2] == "togglePlayPause", "play/pause must call mediactl")
 
+-- Control characters in track metadata must not reach the status bar, where
+-- they would be read as escape sequences. Both query modes are covered.
+do
+  local hostile = "Evil\27[31m\27]0;x\7Tr\0ack\rB\tC\194\155D|Art\127ist\194\133|true|com.spotify.client"
+  local expected = "Evil [31m ]0;x Tr ack B C D — Art ist"
+  local function has_controls(value)
+    return value:find("[\0-\31\127]") ~= nil or value:find("\194[\128-\159]") ~= nil
+  end
+
+  media = load_plugin()
+  helper_output = hostile .. "\r\n"
+  local sanitized = texts(media.get_status_elements({
+    helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0, scroll_width = 200,
+  }))
+  assert(not has_controls(sanitized), "oneshot status must not contain control characters")
+  assert(sanitized:find(expected, 1, true), "control characters must become spaces: " .. sanitized)
+
+  media = load_plugin()
+  file = assert(io.open(out_path, "w"))
+  file:write(os.time() .. "\n" .. hostile .. "\n")
+  file:close()
+  sanitized = texts(media.get_status_elements({
+    helper_dir = "/fixture", cache_dir = cache_dir, scroll_width = 200,
+  }))
+  assert(not has_controls(sanitized), "watch status must not contain control characters")
+  assert(sanitized:find(expected, 1, true), "watch mode must sanitize too: " .. sanitized)
+  os.remove(out_path)
+end
+
 -- status_update_interval must stay an integer; WezTerm refuses to load a
 -- config where it is a float.
 for _, case in ipairs({

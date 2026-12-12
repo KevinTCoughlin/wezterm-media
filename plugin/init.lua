@@ -175,7 +175,12 @@ local function merge_opts(opts)
 end
 
 local function parse_now_playing(output)
-  local result = (output or ""):gsub("^%s*(.-)%s*$", "%1")
+  -- Track metadata is untrusted (any app or web page can set it) and the
+  -- status bar interprets escape sequences, so blank out C0/C1 controls.
+  local result = (output or "")
+    :gsub("[\0-\31\127]", " ")
+    :gsub("\194[\128-\159]", " ")
+    :gsub("^%s*(.-)%s*$", "%1")
   if result == "" then return nil end
 
   local title, artist, playing, bundle_id = result:match("^([^|]*)|([^|]*)|([^|]*)|(.*)$")
