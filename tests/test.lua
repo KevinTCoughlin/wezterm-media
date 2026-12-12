@@ -183,5 +183,56 @@ calls = {}
 leader.keys[1].action()
 assert(calls[1][1] == "/fixture/mediactl" and calls[1][2] == "togglePlayPause", "play/pause must call mediactl")
 
+-- A missing or non-executable helper makes WezTerm's process functions raise.
+-- That must not escape into update-status or a key binding: the rest of the
+-- status bar still renders and the failure is logged once.
+do
+  local saved_run, saved_background, saved_log =
+    wezterm.run_child_process, wezterm.background_child_process, wezterm.log_error
+  local logged = {}
+  wezterm.log_error = function(message) table.insert(logged, message) end
+  wezterm.run_child_process = function()
+    error("No such file or directory (os error 2)\nstack traceback:\n\t[C]: in ?", 0)
+  end
+  wezterm.background_child_process = wezterm.run_child_process
+
+  media = load_plugin()
+  local broken = media.apply_to_config({}, {
+    helper_dir = "/missing", helper_mode = "oneshot", refresh_interval = 0,
+    skip_handler = true, keys = false, show_date = true,
+  })
+  for _ = 1, 3 do
+    local ok, elements = pcall(media.get_status_elements, broken)
+    assert(ok, "missing helper must not raise in oneshot mode: " .. tostring(elements))
+    assert(texts(elements) == "Wed Nov 4 21:00", "date must still render when the helper is missing")
+  end
+  assert(#logged == 1, "missing helper must be logged once, got " .. #logged)
+  assert(logged[1] == "nowplaying helper failed: /missing/nowplaying: No such file or directory (os error 2)",
+    "unexpected oneshot log message: " .. logged[1])
+
+  media = load_plugin()
+  logged = {}
+  local broken_watch = media.apply_to_config({}, {
+    helper_dir = "/missing", cache_dir = cache_dir .. "/unstarted", skip_handler = true, keys = false,
+    show_date = true,
+  })
+  local ok, elements = pcall(media.get_status_elements, broken_watch)
+  assert(ok, "missing helper must not raise in watch mode: " .. tostring(elements))
+  assert(texts(elements) == "Wed Nov 4 21:00", "date must still render when the watcher cannot start")
+  assert(#logged == 1 and logged[1]:find("/missing/nowplaying: No such file", 1, true),
+    "watcher start failure must be logged")
+
+  local broken_keys = {}
+  media.setup_keys(broken_keys, "LEADER", { helper_dir = "/missing" })
+  logged = {}
+  ok = pcall(broken_keys.keys[1].action)
+  assert(ok, "missing mediactl must not raise from the key binding")
+  assert(#logged == 1 and logged[1]:find("play/pause failed: /missing/mediactl", 1, true),
+    "missing mediactl must be logged")
+
+  wezterm.run_child_process, wezterm.background_child_process, wezterm.log_error =
+    saved_run, saved_background, saved_log
+end
+
 os.execute("rm -rf '" .. cache_dir .. "'")
 print("ok")

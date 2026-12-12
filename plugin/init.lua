@@ -234,9 +234,18 @@ local function query_watch(cfg, now)
   -- Missing or stale: (re)start the watcher, at most every 10 seconds.
   if not state.spawned_at or now - state.spawned_at >= 10 then
     state.spawned_at = now
-    wezterm.background_child_process({
-      cfg.helper_dir .. "/nowplaying", "--watch", output_path, heartbeat_path, tostring(interval),
+    local helper = cfg.helper_dir .. "/nowplaying"
+    -- Raises when the helper is missing or not executable.
+    local ok, err = pcall(wezterm.background_child_process, {
+      helper, "--watch", output_path, heartbeat_path, tostring(interval),
     })
+    if ok then
+      helper_error_reported = false
+    elseif not helper_error_reported then
+      wezterm.log_error("nowplaying helper failed: " .. helper .. ": "
+        .. tostring(err):match("^[^\n]*"))
+      helper_error_reported = true
+    end
   end
   return nil
 end
