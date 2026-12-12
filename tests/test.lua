@@ -183,6 +183,19 @@ calls = {}
 leader.keys[1].action()
 assert(calls[1][1] == "/fixture/mediactl" and calls[1][2] == "togglePlayPause", "play/pause must call mediactl")
 
+-- status_update_interval must stay an integer; WezTerm refuses to load a
+-- config where it is a float.
+for _, case in ipairs({
+  { 1000 / 2, 500 }, { 333.3, 333 }, { "750.5", 750 }, { 100.5, 250 }, { math.huge, 500 }, { 1000, 1000 },
+}) do
+  local interval_config = {}
+  media.apply_to_config(interval_config, { update_interval = case[1], skip_handler = true, keys = false })
+  assert(math.type(interval_config.status_update_interval) == "integer",
+    "status_update_interval must be an integer for update_interval=" .. tostring(case[1]))
+  assert(interval_config.status_update_interval == case[2],
+    "unexpected status_update_interval for update_interval=" .. tostring(case[1]))
+end
+
 -- A missing or non-executable helper makes WezTerm's process functions raise.
 -- That must not escape into update-status or a key binding: the rest of the
 -- status bar still renders and the failure is logged once.

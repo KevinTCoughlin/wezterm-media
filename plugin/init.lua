@@ -160,7 +160,11 @@ local function merge_opts(opts)
     end
   end
 
-  merged.update_interval = math.max(250, tonumber(merged.update_interval) or defaults.update_interval)
+  -- config.status_update_interval must be an integer: WezTerm rejects the
+  -- whole config for a float, even 500.0.
+  local update_interval = math.tointeger(
+    math.floor(tonumber(merged.update_interval) or defaults.update_interval))
+  merged.update_interval = math.max(250, update_interval or defaults.update_interval)
   merged.scroll_width = math.max(1, math.floor(tonumber(merged.scroll_width) or defaults.scroll_width))
   merged.scroll_speed = math.max(1, math.floor(tonumber(merged.scroll_speed) or defaults.scroll_speed))
   merged.refresh_interval = math.max(0, tonumber(merged.refresh_interval) or defaults.refresh_interval)
