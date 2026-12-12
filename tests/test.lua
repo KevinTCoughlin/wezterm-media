@@ -26,9 +26,11 @@ local wezterm = {
 package.preload.wezterm = function() return wezterm end
 package.path = "/nonexistent/?.lua"
 
+-- require() passes the module name and the file path to the chunk.
 local function load_plugin()
   handlers = {}
-  return assert(loadfile(root .. "/plugin/init.lua"))()
+  local path = root .. "/plugin/init.lua"
+  return assert(loadfile(path))("wezterm-media", path)
 end
 
 local function texts(elements)
@@ -56,6 +58,11 @@ do
   local resolved = loaded.apply_to_config({}, { skip_handler = true, keys = false })
   assert(resolved.helper_dir == root .. "/plugin/../helpers",
     "helper directory must be derived from the path require() passes")
+
+  -- Loaders that pass nothing (dofile) still work where debug exists.
+  if saved_debug then
+    assert(type(assert(loadfile(path))()) == "table", "plugin must load without chunk arguments")
+  end
 end
 
 local status
