@@ -22,3 +22,12 @@
 - Preserve UTF-8 while scrolling and clear stale status output.
 - Add platform guards, process error reporting, tests, and CI.
 - Correct the media-control command contract.
+- Fix loading under WezTerm: its Lua has no `debug` library, so finding the
+  plugin directory with `debug.getinfo` failed at `wezterm.plugin.require`.
+  The directory now comes from the path `require` passes to the file.
+- A missing or non-executable `nowplaying` helper no longer raises on every
+  status update or key press. It is logged once and the status stays empty.
+- `update_interval` is rounded down to a whole number. WezTerm rejects the
+  whole config when `status_update_interval` is a float.
+- Control characters in track metadata are replaced with spaces before the
+  text reaches the status bar.
