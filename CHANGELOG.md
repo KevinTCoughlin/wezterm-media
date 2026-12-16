@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The title scroll and equalizer advance by elapsed time, one frame per
+  `update_interval`, instead of one frame per render. Each WezTerm window
+  renders the status, so with N windows they used to animate N times too fast;
+  any extra `update-status` event sped them up too.
+  The clock is `wezterm.time.now()` (whole seconds from `os.time()` on builds
+  without it).
 - The scrolling title is sized in terminal cells (`wezterm.column_width`), so
   a CJK or emoji title no longer takes twice `scroll_width`, and a combining
   accent is never split from its letter. Without `column_width` it still counts

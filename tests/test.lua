@@ -3,6 +3,8 @@ local handlers = {}
 local calls = {}
 local background = {}
 local helper_output = "Café 東京|Björk|true|com.spotify.client"
+-- Fake wall clock (ms) behind wezterm.time.now(); tests advance it by hand.
+local clock_ms = 1765900000000
 
 local wezterm = {
   target_triple = "aarch64-apple-darwin",
@@ -10,6 +12,16 @@ local wezterm = {
   format = function(elements) return elements end,
   log_error = function() end,
   strftime = function() return "Wed Nov 4 21:00" end,
+  time = {
+    now = function()
+      return {
+        format = function(_, fmt)
+          assert(fmt == "%s%.3f", "unexpected time format " .. tostring(fmt))
+          return string.format("%d.%03d", clock_ms // 1000, clock_ms % 1000)
+        end,
+      }
+    end,
+  },
   on = function(name, callback) handlers[name] = callback end,
   run_child_process = function(command)
     table.insert(calls, command)
@@ -309,6 +321,7 @@ do
     local cfg = media.apply_to_config({}, opts)
     local out = {}
     for _ = 1, ticks do
+      clock_ms = clock_ms + cfg.update_interval
       local elements = media.get_status_elements(cfg)
       local text = ""
       for i, element in ipairs(elements) do
@@ -384,6 +397,84 @@ do
   for _, text in ipairs(track_text(with({ scroll_width = 10 }), 5)) do
     assert(utf8.len(text) == 10, "fallback must count characters: " .. text)
   end
+end
+
+-- Several windows: each window's update-status handler renders the status,
+-- but the title and equalizer advance with the clock, once per
+-- update_interval, however many windows render and however irregularly.
+do
+  local function window_status()
+    local win = { status = nil }
+    function win.set_right_status(_, value) win.status = value end
+    return win
+  end
+  local function parts(elements)
+    local eq, track
+    for i, element in ipairs(elements) do
+      if element.Foreground and element.Foreground.Color == "#000002" then eq = elements[i + 1].Text end
+      if element.Foreground and element.Foreground.Color == "#000001" then track = elements[i + 1].Text end
+    end
+    return eq, track
+  end
+
+  local units = "abcdefghij---"
+  local wave = { "∿∿∿", "∾∿∿", "∿∾∿", "∿∿∾" }
+  local function expected_track(frame, speed)
+    local start = frame * speed % #units
+    return (units .. units):sub(start + 1, start + 5)
+  end
+
+  for _, window_count in ipairs({ 1, 2, 3 }) do
+    for _, speed in ipairs({ 1, 3 }) do
+      media = load_plugin()
+      helper_output = "abcdefghij||true|com.apple.Music"
+      media.apply_to_config({}, {
+        helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0, keys = false,
+        show_app_icon = false, scroll_width = 5, scroll_speed = speed, scroll_padding = "---",
+        colors = { track = "#000001", eq = "#000002" },
+      })
+      local windows = {}
+      for i = 1, window_count do windows[i] = window_status() end
+      local start = clock_ms
+      for frame = 0, 30 do
+        for i, win in ipairs(windows) do
+          -- Each window ticks at its own offset within the frame.
+          clock_ms = start + frame * 500 + (i - 1) * 150
+          handlers["update-status"](win, {})
+          local eq, track = parts(win.status)
+          assert(track == expected_track(frame, speed), string.format(
+            "%d windows, speed %d, frame %d, window %d: title %q, want %q",
+            window_count, speed, frame, i, tostring(track), expected_track(frame, speed)))
+          assert(eq == wave[frame % #wave + 1] .. "  ", string.format(
+            "%d windows, frame %d, window %d: equalizer %q, want %q",
+            window_count, frame, i, tostring(eq), wave[frame % #wave + 1]))
+        end
+      end
+    end
+  end
+
+  -- Extra renders within a frame (focus or tab changes) do not advance it,
+  -- a late tick catches up, and a clock that steps back does not raise.
+  media = load_plugin()
+  local cfg = media.apply_to_config({}, {
+    helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0, keys = false,
+    skip_handler = true, show_app_icon = false, scroll_width = 5, scroll_speed = 1,
+    scroll_padding = "---", colors = { track = "#000001", eq = "#000002" },
+  })
+  local _, first_track = parts(media.get_status_elements(cfg))
+  for _ = 1, 10 do
+    local _, again = parts(media.get_status_elements(cfg))
+    assert(again == first_track, "renders within one update_interval must not scroll")
+  end
+  clock_ms = clock_ms + 1600 -- a slow tick: three frames have passed
+  local _, late = parts(media.get_status_elements(cfg))
+  assert(late == expected_track(3, 1), "a late tick must catch up: " .. tostring(late))
+  clock_ms = clock_ms - 60000
+  local ok, err = pcall(media.get_status_elements, cfg)
+  assert(ok, "a clock that steps back must not raise: " .. tostring(err))
+  local _, reset = parts(err)
+  assert(reset == expected_track(0, 1), "a clock that steps back restarts the scroll: " .. tostring(reset))
+  clock_ms = clock_ms + 60000
 end
 
 -- Watch mode: a line break that reached the cache file must not hide the track.
