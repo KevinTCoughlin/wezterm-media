@@ -61,10 +61,10 @@ local media = wezterm.plugin.require("https://github.com/KevinTCoughlin/wezterm-
 
 media.apply_to_config(config, {
   -- Display settings
-  scroll_speed = 3,          -- 1-5, characters to scroll per tick
+  scroll_speed = 3,          -- 1-5, characters to scroll per update_interval
   scroll_width = 35,         -- terminal cells for track name (wide CJK/emoji count 2)
   scroll_padding = "  ·  ",  -- gap between repeats of a scrolling title
-  update_interval = 500,     -- ms between redraws / animation frames (minimum: 250)
+  update_interval = 500,     -- ms per animation frame and between redraws (minimum: 250)
   refresh_interval = 1,      -- seconds between Now Playing queries
   eq_style = "wave",         -- "wave", "thin", "classic", "dots", "mini"
 
@@ -110,6 +110,13 @@ wezterm.on("update-status", function(window, pane)
   window:set_right_status(wezterm.format(elements))
 end)
 ```
+
+The title scroll and equalizer advance with the clock, one frame per
+`update_interval` ms, not per call. Every window runs `update-status`, so the
+speed stays the same with any number of windows. Keep
+`config.status_update_interval` equal to `update_interval` (as
+`apply_to_config` sets it); a longer interval skips frames rather than slowing
+the animation.
 
 `setup_keys(config, mods, opts)` adds `mods+m` play/pause, `mods+Shift+>`
 next, `mods+Shift+<` previous, `mods+Shift++` volume up and `mods+Shift+_`

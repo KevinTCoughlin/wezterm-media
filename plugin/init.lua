@@ -90,9 +90,9 @@ local default_icon = { icon = "󰝚", color = "#bb9af7" }
 
 -- Internal state
 local state = {
-  position = 0,
   last_track = "",
-  eq_frame = 1,
+  scroll_since = nil,      -- ms clock when the current track started scrolling
+  eq_since = nil,          -- ms clock the equalizer animation counts from
   marquee_key = nil,
   track_cells = 0,
   units = nil,
@@ -162,6 +162,28 @@ local function marquee_window(units, position, width)
     used = used + unit.width
   end
   return table.concat(parts) .. string.rep(" ", width - used)
+end
+
+-- Wall clock in milliseconds. wezterm.time gives sub-second precision;
+-- os.time() (whole seconds) is the fallback for WezTerm builds without it.
+local function now_ms()
+  local time = wezterm.time
+  if type(time) == "table" and type(time.now) == "function" then
+    local ok, stamp = pcall(function() return time.now():format("%s%.3f") end)
+    local seconds = ok and tonumber(stamp)
+    if seconds then return seconds * 1000 end
+  end
+  return os.time() * 1000
+end
+
+-- Animation frames since `since`, one per `interval` ms. Every window's
+-- update-status handler renders the status (and a composed bar may render it
+-- more often), so counting renders would animate N times too fast with N
+-- windows. Frames come from the clock instead. Returns the frame
+-- count and the anchor, reset if the clock went backwards.
+local function frames_since(since, now, interval)
+  if not since or now < since then return 0, now end
+  return math.floor((now - since) / interval), since
 end
 
 -- A whole number in [low, high]; `default` for anything that is not a number.
@@ -383,10 +405,11 @@ function M.get_status_elements(opts)
     local app = get_app_icon(now_playing.bundle_id)
     local eq_frames = eq_styles[cfg.eq_style] or eq_styles.wave
 
-    -- Reset scroll position on track change
+    -- Animation is driven by the clock, not by render count (see frames_since).
+    local now = now_ms()
     if track ~= state.last_track then
       state.last_track = track
-      state.position = 0
+      state.scroll_since = now
     end
 
     -- Scrolling marquee, sized in terminal cells. Units are cached per track.
@@ -398,15 +421,16 @@ function M.get_status_elements(opts)
       state.units = display_units(track .. cfg.scroll_padding)
     end
     if state.track_cells > cfg.scroll_width then
-      display = marquee_window(state.units, state.position, cfg.scroll_width)
-      state.position = (state.position + cfg.scroll_speed) % #state.units
+      local frames
+      frames, state.scroll_since = frames_since(state.scroll_since, now, cfg.update_interval)
+      local position = (frames % #state.units) * cfg.scroll_speed % #state.units
+      display = marquee_window(state.units, position, cfg.scroll_width)
     end
 
     -- Animate equalizer
-    local eq = is_playing and eq_frames[state.eq_frame] or "⏸"
-    if is_playing then
-      state.eq_frame = (state.eq_frame % #eq_frames) + 1
-    end
+    local eq_count
+    eq_count, state.eq_since = frames_since(state.eq_since, now, cfg.update_interval)
+    local eq = is_playing and eq_frames[eq_count % #eq_frames + 1] or "⏸"
 
     if cfg.show_app_icon then
       table.insert(elements, { Foreground = { Color = app.color } })
