@@ -58,9 +58,20 @@ func query(_ getNowPlayingInfo: GetNowPlayingInfo) -> String {
         let artist = info["kMRMediaRemoteNowPlayingInfoArtist"] as? String ?? ""
         let bundleID = info["kMRMediaRemoteNowPlayingInfoClientBundleIdentifier"] as? String ?? ""
         let rate = info["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? Double ?? 0
-        let clean = { (value: String) in
-            value.replacingOccurrences(of: "|", with: "-")
-                .replacingOccurrences(of: "\n", with: " ")
+        // Per Unicode scalar, so "\r\n" (one Character) and a "|" carrying a
+        // combining mark are still replaced: the line must stay one record.
+        let clean = { (value: String) -> String in
+            var scalars = String.UnicodeScalarView()
+            for scalar in value.unicodeScalars {
+                if scalar == "|" {
+                    scalars.append("-")
+                } else if CharacterSet.newlines.contains(scalar) {
+                    scalars.append(" ")
+                } else {
+                    scalars.append(scalar)
+                }
+            }
+            return String(scalars)
         }
         result.line = "\(clean(title))|\(clean(artist))|\(rate > 0)|\(bundleID)"
     }

@@ -283,5 +283,160 @@ do
     saved_run, saved_background, saved_log
 end
 
+-- Track text: the marquee window is sized in terminal cells (wezterm.column_width),
+-- never splits a combining mark from its base, and survives odd fields.
+do
+  -- Cell widths like WezTerm's: East Asian wide and emoji 2, combining marks 0.
+  local function cells(value)
+    local total = 0
+    for _, cp in utf8.codes(value) do
+      if (cp >= 0x0300 and cp <= 0x036F) or cp == 0x200D or (cp >= 0xFE00 and cp <= 0xFE0F) then
+        total = total + 0
+      elseif (cp >= 0x1100 and cp <= 0x115F) or (cp >= 0x2E80 and cp <= 0xA4CF)
+        or (cp >= 0xAC00 and cp <= 0xD7A3) or (cp >= 0xF900 and cp <= 0xFAFF)
+        or (cp >= 0xFF00 and cp <= 0xFF60) or (cp >= 0x1F300 and cp <= 0x1FAFF) then
+        total = total + 2
+      else
+        total = total + 1
+      end
+    end
+    return total
+  end
+  wezterm.column_width = cells
+
+  local function track_text(opts, ticks)
+    media = load_plugin()
+    local cfg = media.apply_to_config({}, opts)
+    local out = {}
+    for _ = 1, ticks do
+      local elements = media.get_status_elements(cfg)
+      local text = ""
+      for i, element in ipairs(elements) do
+        if element.Foreground and element.Foreground.Color == "#000001" then
+          text = elements[i + 1].Text
+        end
+      end
+      assert(utf8.len(text), "track text must stay valid UTF-8")
+      table.insert(out, text)
+    end
+    return out
+  end
+  local base = {
+    helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0,
+    skip_handler = true, keys = false, show_app_icon = false, colors = { track = "#000001" },
+  }
+  local function with(extra)
+    local merged_opts = {}
+    for k, v in pairs(base) do merged_opts[k] = v end
+    for k, v in pairs(extra) do merged_opts[k] = v end
+    return merged_opts
+  end
+
+  -- Wide characters: 10 cells, not 10 characters (20 cells).
+  helper_output = string.rep("東京事変", 6) .. "|椎名林檎|true|com.apple.Music"
+  for i, text in ipairs(track_text(with({ scroll_width = 10, scroll_speed = 1 }), 40)) do
+    assert(cells(text) == 10, "tick " .. i .. ": wide title must fill 10 cells, got " .. cells(text) .. ": " .. text)
+  end
+
+  -- A title that fits in cells but not in bytes or code points does not scroll.
+  helper_output = "東京|椎名|true|com.apple.Music"
+  local still = track_text(with({ scroll_width = 11 }), 3)
+  assert(still[1] == "東京 — 椎名" and still[3] == still[1], "a fitting wide title must not scroll: " .. still[1])
+
+  -- Decomposed accents (e + U+0301) stay on their letter.
+  helper_output = string.rep("e\204\129", 30) .. "|Artist|true|x"
+  for i, text in ipairs(track_text(with({ scroll_width = 10, scroll_speed = 1 }), 60)) do
+    assert(text:sub(1, 2) ~= "\204\129", "tick " .. i .. ": window starts with a detached combining mark")
+    assert(cells(text) == 10, "tick " .. i .. ": accented title must fill 10 cells, got " .. cells(text))
+  end
+
+  -- Very long titles stay bounded to the configured width and do not raise.
+  helper_output = string.rep("Lorem ipsum 東京 ", 5000) .. "|A|true|x"
+  for _, text in ipairs(track_text(with({ scroll_width = 35, scroll_speed = 5 }), 20)) do
+    assert(cells(text) <= 35 and cells(text) >= 34, "long title must stay within 35 cells")
+  end
+
+  -- Odd option values must not raise on later ticks.
+  helper_output = string.rep("x", 80) .. "|A|true|x"
+  for _, extra in ipairs({
+    { scroll_speed = math.huge }, { scroll_speed = 1e300 }, { scroll_width = math.huge },
+    { scroll_speed = 0 / 0 }, { scroll_width = 2.7, scroll_speed = 1.5 }, { scroll_padding = 7 },
+  }) do
+    local ok, err = pcall(track_text, with(extra), 5)
+    assert(ok, "option values must not break the status bar: " .. tostring(err))
+  end
+
+  -- Empty fields and separators.
+  local function parsed(line)
+    helper_output = line
+    local text = track_text(with({ scroll_width = 200 }), 1)[1]
+    return text
+  end
+  assert(parsed("|Artist|true|x") == "", "no title: nothing to show")
+  assert(parsed("Title||false|") == "Title", "no artist: title alone, no dash")
+  assert(parsed("Title|Artist") == "", "a truncated line is not shown")
+  assert(parsed("A-B|C|true|com.x|y") == "A-B — C", "extra separators stay in the bundle id")
+  assert(parsed("   \n") == "", "blank output: nothing to show")
+  wezterm.column_width = nil
+
+  -- Without column_width (older WezTerm) the marquee still counts characters.
+  helper_output = string.rep("é", 30) .. "|A|true|x"
+  for _, text in ipairs(track_text(with({ scroll_width = 10 }), 5)) do
+    assert(utf8.len(text) == 10, "fallback must count characters: " .. text)
+  end
+end
+
+-- Watch mode: a line break that reached the cache file must not hide the track.
+do
+  media = load_plugin()
+  local file_out = assert(io.open(out_path, "w"))
+  file_out:write(os.time() .. "\nTitle\r\nPart|Band|true|com.apple.Music\n")
+  file_out:close()
+  local shown = texts(media.get_status_elements({
+    helper_dir = "/fixture", cache_dir = cache_dir, scroll_width = 200, show_app_icon = false,
+  }))
+  assert(shown:find("Title  Part — Band", 1, true), "split cache line must still be displayed: " .. shown)
+  os.remove(out_path)
+end
+
+-- Nothing playing in watch mode: an empty, fresh cache shows nothing and does
+-- not restart the watcher.
+do
+  media = load_plugin()
+  background = {}
+  local file_out = assert(io.open(out_path, "w"))
+  file_out:write(os.time() .. "\n\n")
+  file_out:close()
+  local idle = { helper_dir = "/fixture", cache_dir = cache_dir }
+  for _ = 1, 3 do assert(#media.get_status_elements(idle) == 0, "nothing playing: empty status") end
+  assert(#background == 0, "a fresh empty cache must not restart the watcher")
+  os.remove(out_path)
+end
+
+-- Track text never reaches a shell: every process is an argument array and no
+-- command line carries metadata.
+do
+  calls, background = {}, {}
+  media = load_plugin()
+  helper_output = "$(touch /tmp/pwned)`id`;rm -rf ~|'\"|true|x"
+  local cfg = media.apply_to_config({}, {
+    helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0, show_volume = true,
+    skip_handler = true,
+  })
+  media.get_status_elements(cfg)
+  local keyed_cfg = {}
+  media.apply_to_config(keyed_cfg, { helper_dir = "/fixture", skip_handler = true })
+  for _, binding in ipairs(keyed_cfg.keys) do binding.action() end
+  for _, command in ipairs(calls) do
+    assert(type(command) == "table", "processes must be argument arrays")
+    for _, argument in ipairs(command) do
+      assert(not argument:find("pwned", 1, true), "metadata must not reach a command line")
+    end
+  end
+  local source = assert(io.open(root .. "/plugin/init.lua")):read("a")
+    .. assert(io.open(root .. "/plugin/lib.lua")):read("a")
+  assert(not source:find("io%.popen") and not source:find("os%.execute"), "the plugin must not use a shell")
+end
+
 os.execute("rm -rf '" .. cache_dir .. "'")
 print("ok")

@@ -93,6 +93,9 @@ local state = {
   position = 0,
   last_track = "",
   eq_frame = 1,
+  marquee_key = nil,
+  track_cells = 0,
+  units = nil,
   now_playing = nil,
   queried_at = nil,
   heartbeat_at = nil,
@@ -121,16 +124,51 @@ local function is_macos()
     and wezterm.target_triple:find("apple%-darwin") ~= nil
 end
 
-local function utf8_len(value)
-  local _, count = value:gsub("[^\128-\191]", "")
-  return count
+-- Terminal cells a character takes. WezTerm's column_width knows wide (East
+-- Asian, emoji) and zero-width (combining) characters; without it, one each.
+local function char_cells(ch)
+  if type(wezterm.column_width) == "function" then
+    local ok, width = pcall(wezterm.column_width, ch)
+    if ok and type(width) == "number" then return math.max(0, width) end
+  end
+  return 1
 end
 
-local function utf8_sub(value, first, last)
-  local start_byte = utf8.offset(value, first)
-  if not start_byte then return "" end
-  local end_byte = utf8.offset(value, last + 1)
-  return value:sub(start_byte, end_byte and (end_byte - 1) or -1)
+-- Split text into display units, each a character plus the zero-width
+-- characters after it, so the marquee never detaches a combining mark.
+-- Returns the units and their total width in cells.
+local function display_units(value)
+  local units, total = {}, 0
+  for ch in value:gmatch("[\0-\127\194-\244][\128-\191]*") do
+    local width = char_cells(ch)
+    if width == 0 and #units > 0 then
+      units[#units].text = units[#units].text .. ch
+    else
+      table.insert(units, { text = ch, width = width })
+      total = total + width
+    end
+  end
+  return units, total
+end
+
+-- The `width` cells of the repeating `units` that start at unit `position`,
+-- padded with spaces when a wide character does not fit at the end.
+local function marquee_window(units, position, width)
+  local parts, used = {}, 0
+  for i = 0, #units - 1 do
+    local unit = units[(position + i) % #units + 1]
+    if used + unit.width > width then break end
+    table.insert(parts, unit.text)
+    used = used + unit.width
+  end
+  return table.concat(parts) .. string.rep(" ", width - used)
+end
+
+-- A whole number in [low, high]; `default` for anything that is not a number.
+local function whole(value, default, low, high)
+  value = tonumber(value)
+  if not value or value ~= value then return default end
+  return math.tointeger(math.floor(math.min(math.max(value, low), high)))
 end
 
 local function copy(tbl)
@@ -165,8 +203,9 @@ local function merge_opts(opts)
   local update_interval = math.tointeger(
     math.floor(tonumber(merged.update_interval) or defaults.update_interval))
   merged.update_interval = math.max(250, update_interval or defaults.update_interval)
-  merged.scroll_width = math.max(1, math.floor(tonumber(merged.scroll_width) or defaults.scroll_width))
-  merged.scroll_speed = math.max(1, math.floor(tonumber(merged.scroll_speed) or defaults.scroll_speed))
+  merged.scroll_width = whole(merged.scroll_width, defaults.scroll_width, 1, 1000)
+  merged.scroll_speed = whole(merged.scroll_speed, defaults.scroll_speed, 1, 1000)
+  if type(merged.scroll_padding) ~= "string" then merged.scroll_padding = defaults.scroll_padding end
   merged.refresh_interval = math.max(0, tonumber(merged.refresh_interval) or defaults.refresh_interval)
   merged.helper_dir = merged.helper_dir or default_helper_dir()
   merged.cache_dir = merged.cache_dir or default_cache_dir()
@@ -232,7 +271,9 @@ local function query_watch(cfg, now)
   local file = io.open(output_path, "r")
   if file then
     stamp = tonumber(file:read("l"))
-    payload = file:read("l")
+    -- The rest of the file: a line break that slipped into the metadata is
+    -- blanked by parse_now_playing instead of cutting the record short.
+    payload = file:read("a")
     file:close()
   end
 
@@ -348,15 +389,17 @@ function M.get_status_elements(opts)
       state.position = 0
     end
 
-    -- Scrolling marquee
+    -- Scrolling marquee, sized in terminal cells. Units are cached per track.
     local display = track
-    local track_length = utf8_len(track)
-    local padding = cfg.scroll_padding
-    if track_length > cfg.scroll_width then
-      local scroll = track .. padding .. track
-      display = utf8_sub(scroll, state.position + 1, state.position + cfg.scroll_width)
-      state.position = (state.position + cfg.scroll_speed)
-        % (track_length + utf8_len(padding))
+    local key = track .. "\0" .. cfg.scroll_padding
+    if key ~= state.marquee_key then
+      state.marquee_key = key
+      state.track_cells = select(2, display_units(track))
+      state.units = display_units(track .. cfg.scroll_padding)
+    end
+    if state.track_cells > cfg.scroll_width then
+      display = marquee_window(state.units, state.position, cfg.scroll_width)
+      state.position = (state.position + cfg.scroll_speed) % #state.units
     end
 
     -- Animate equalizer

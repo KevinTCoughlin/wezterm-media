@@ -62,7 +62,7 @@ local media = wezterm.plugin.require("https://github.com/KevinTCoughlin/wezterm-
 media.apply_to_config(config, {
   -- Display settings
   scroll_speed = 3,          -- 1-5, characters to scroll per tick
-  scroll_width = 35,         -- visible characters for track name
+  scroll_width = 35,         -- terminal cells for track name (wide CJK/emoji count 2)
   scroll_padding = "  ·  ",  -- gap between repeats of a scrolling title
   update_interval = 500,     -- ms between redraws / animation frames (minimum: 250)
   refresh_interval = 1,      -- seconds between Now Playing queries

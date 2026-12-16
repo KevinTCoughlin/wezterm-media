@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The scrolling title is sized in terminal cells (`wezterm.column_width`), so
+  a CJK or emoji title no longer takes twice `scroll_width`, and a combining
+  accent is never split from its letter. Without `column_width` it still counts
+  characters.
+- Watch mode reads the whole cache record, so a line break in the metadata no
+  longer hides the track. The Swift helper replaces `|` and line breaks per
+  Unicode scalar, so `\r\n` or a `|` with a combining mark cannot split a record.
+- Non-numeric, infinite or non-string `scroll_speed`, `scroll_width` and
+  `scroll_padding` values fall back to sane values instead of raising on the
+  next status update.
+
 - Add a watch mode: one long-lived `nowplaying --watch` process refreshes a
   cache file and the status bar only reads it, so macOS 26 no longer
   interprets the Swift helper on every tick. `refresh_interval` sets how often
