@@ -33,6 +33,7 @@ local defaults = {
   show_date = false,
   date_format = "%a %b %-d %H:%M",
   separator = "  │  ",
+  apps = {},               -- bundle ID -> { icon = ..., color = ... }, over the built-in map
   colors = {
     eq = nil,              -- nil: use the app's color
     track = "#c0caf5",
@@ -84,6 +85,14 @@ local app_icons = {
   ["com.microsoft.edgemac"] = { icon = "󰖟", color = "#9ece6a" },
   ["com.brave.Browser"] = { icon = "󰖟", color = "#9ece6a" },
   ["company.thebrowser.Browser"] = { icon = "󰖟", color = "#9ece6a" }, -- Arc
+  ["org.chromium.Chromium"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.google.Chrome.canary"] = { icon = "󰖟", color = "#9ece6a" },
+  ["org.mozilla.firefoxdeveloperedition"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.apple.SafariTechnologyPreview"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.vivaldi.Vivaldi"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.operasoftware.Opera"] = { icon = "󰖟", color = "#9ece6a" },
+  ["app.zen-browser.zen"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.kagi.kagimacOS"] = { icon = "󰖟", color = "#9ece6a" }, -- Orion
 }
 
 local default_icon = { icon = "󰝚", color = "#bb9af7" }
@@ -211,6 +220,21 @@ local function merge_opts(opts)
     for k, v in pairs(opts.colors) do merged.colors[k] = v end
   end
 
+  -- `apps` entries may set just icon or just color; the rest comes from the
+  -- built-in entry for that bundle ID, or the default icon.
+  merged.apps = {}
+  if type(opts.apps) == "table" then
+    for bundle_id, app in pairs(opts.apps) do
+      if type(bundle_id) == "string" and type(app) == "table" then
+        local base = app_icons[bundle_id] or default_icon
+        merged.apps[bundle_id] = {
+          icon = type(app.icon) == "string" and app.icon or base.icon,
+          color = type(app.color) == "string" and app.color or base.color,
+        }
+      end
+    end
+  end
+
   if opts.keys == false then
     merged.keys = false
   else
@@ -235,12 +259,40 @@ local function merge_opts(opts)
   return merged
 end
 
-local function parse_now_playing(output)
-  -- Track metadata is untrusted (any app or web page can set it) and the
-  -- status bar interprets escape sequences, so blank out C0/C1 controls.
-  local result = (output or "")
+-- Replace each byte that is not part of a valid UTF-8 sequence with U+FFFD.
+-- WezTerm only accepts valid UTF-8 status text and raises on anything else,
+-- which would take the whole bar (date, other plugins) down with it.
+local function valid_utf8(value)
+  if utf8.len(value) then return value end
+  local parts, i = {}, 1
+  while i <= #value do
+    local ok, bad = utf8.len(value, i)
+    if ok then
+      table.insert(parts, value:sub(i))
+      break
+    end
+    table.insert(parts, value:sub(i, bad - 1))
+    table.insert(parts, "\239\191\189")
+    i = bad + 1
+  end
+  return table.concat(parts)
+end
+
+-- Track metadata is untrusted (any app or web page can set it) and the
+-- status bar interprets escape sequences, so blank out C0/C1 controls, after
+-- repairing the UTF-8 so an overlong or stray byte cannot hide one. Bidi
+-- embeddings, overrides and isolates are dropped too: unterminated, they
+-- would reorder the rest of the bar.
+local function clean_text(value)
+  return (valid_utf8(value)
     :gsub("[\0-\31\127]", " ")
     :gsub("\194[\128-\159]", " ")
+    :gsub("\226\128[\170-\174]", "")
+    :gsub("\226\129[\166-\169]", ""))
+end
+
+local function parse_now_playing(output)
+  local result = clean_text(output or "")
     :gsub("^%s*(.-)%s*$", "%1")
   if result == "" then return nil end
 
@@ -251,9 +303,17 @@ local function parse_now_playing(output)
   return { track = track, is_playing = playing == "true", bundle_id = bundle_id }
 end
 
+-- True when `interval` seconds have passed since `since`, or it never ran.
+-- A clock that stepped back (NTP, a restored VM) also counts as due: the
+-- difference would otherwise stay negative, and "not yet", until the clock
+-- caught up again.
+local function due(since, now, interval)
+  return not since or now < since or now - since >= interval
+end
+
 -- One-shot mode: run the helper at most once per refresh_interval.
 local function query_oneshot(cfg, now)
-  if state.queried_at and now - state.queried_at < cfg.refresh_interval then
+  if not due(state.queried_at, now, cfg.refresh_interval) then
     return state.now_playing
   end
   state.queried_at = now
@@ -280,7 +340,7 @@ local function query_watch(cfg, now)
   local output_path = cfg.cache_dir .. "/nowplaying.out"
   local heartbeat_path = cfg.cache_dir .. "/nowplaying.heartbeat"
 
-  if not state.heartbeat_at or now - state.heartbeat_at >= 5 then
+  if due(state.heartbeat_at, now, 5) then
     local beat = io.open(heartbeat_path, "w")
     if beat then
       beat:write(tostring(now))
@@ -299,12 +359,13 @@ local function query_watch(cfg, now)
     file:close()
   end
 
-  if stamp and now - stamp <= math.max(5, interval * 3) then
+  -- A stamp from the future (the clock stepped back) is as suspect as an old one.
+  if stamp and math.abs(now - stamp) <= math.max(5, interval * 3) then
     return parse_now_playing(payload)
   end
 
   -- Missing or stale: (re)start the watcher, at most every 10 seconds.
-  if not state.spawned_at or now - state.spawned_at >= 10 then
+  if due(state.spawned_at, now, 10) then
     state.spawned_at = now
     local helper = cfg.helper_dir .. "/nowplaying"
     -- Raises when the helper is missing or not executable.
@@ -322,14 +383,18 @@ local function query_watch(cfg, now)
   return nil
 end
 
-local function get_now_playing(cfg)
-  if not is_macos() then
-    if not warned_unsupported then
-      wezterm.log_error("wezterm-media is only supported on macOS")
-      warned_unsupported = true
-    end
-    return nil
+-- Logs once that this platform is unsupported; true on macOS.
+local function supported()
+  if is_macos() then return true end
+  if not warned_unsupported then
+    wezterm.log_error("wezterm-media is only supported on macOS")
+    warned_unsupported = true
   end
+  return false
+end
+
+local function get_now_playing(cfg)
+  if not supported() then return nil end
 
   local now = os.time()
   if cfg.helper_mode == "oneshot" then
@@ -341,7 +406,7 @@ end
 -- System output volume (0-100), refreshed at most every 5 seconds.
 local function get_volume(cfg)
   local now = os.time()
-  if state.volume_at and now - state.volume_at < math.max(5, cfg.refresh_interval) then
+  if not due(state.volume_at, now, math.max(5, cfg.refresh_interval)) then
     return state.volume
   end
   state.volume_at = now
@@ -362,8 +427,8 @@ local function volume_icon(volume)
   return icons.vol_high
 end
 
-local function get_app_icon(bundle_id)
-  return app_icons[bundle_id] or default_icon
+local function get_app_icon(bundle_id, cfg)
+  return cfg.apps[bundle_id] or app_icons[bundle_id] or default_icon
 end
 
 local function run_command(command, label)
@@ -402,7 +467,7 @@ function M.get_status_elements(opts)
   if now_playing then
     local track = now_playing.track
     local is_playing = now_playing.is_playing
-    local app = get_app_icon(now_playing.bundle_id)
+    local app = get_app_icon(now_playing.bundle_id, cfg)
     local eq_frames = eq_styles[cfg.eq_style] or eq_styles.wave
 
     -- Animation is driven by the clock, not by render count (see frames_since).
@@ -490,7 +555,9 @@ function M.apply_to_config(config, opts)
     end)
   end
 
-  if merged.keys then
+  -- The helpers are macOS-only. Elsewhere the bindings could only log an
+  -- error, and they would swallow keys a shared config uses for other things.
+  if merged.keys and supported() then
     config.keys = config.keys or {}
     local helper_dir = merged.helper_dir
     local k = merged.keys
@@ -522,6 +589,7 @@ end
 -- <mods> m play/pause, > next, < previous, + volume up, _ volume down.
 -- `opts` may be the table returned by apply_to_config().
 function M.setup_keys(config, mods, opts)
+  if not supported() then return end
   mods = mods or "LEADER"
   local helper_dir = (opts and opts.helper_dir) or default_helper_dir()
   config.keys = config.keys or {}

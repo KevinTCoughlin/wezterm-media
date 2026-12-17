@@ -529,5 +529,184 @@ do
   assert(not source:find("io%.popen") and not source:find("os%.execute"), "the plugin must not use a shell")
 end
 
+-- Invalid UTF-8 and bidi controls in track metadata. WezTerm raises on a
+-- status that is not valid UTF-8, which blanks the whole bar; an overlong
+-- encoding of ESC must not survive as anything but U+FFFD; an unterminated
+-- right-to-left override would reverse the rest of the bar.
+do
+  local function track_of(line, width)
+    media = load_plugin()
+    helper_output = line
+    local cfg = media.apply_to_config({}, {
+      helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0, skip_handler = true,
+      keys = false, show_app_icon = false, scroll_width = width or 200, colors = { track = "#000001" },
+    })
+    local elements = media.get_status_elements(cfg)
+    for i, element in ipairs(elements) do
+      if element.Foreground and element.Foreground.Color == "#000001" then return elements[i + 1].Text end
+    end
+  end
+  local cases = {
+    { "a\255b|c|true|x", "a\239\191\189b — c" },
+    { "\192\155[31m|c|true|x", "\239\191\189\239\191\189[31m — c" },
+    { "\237\160\128|c|true|x", "\239\191\189\239\191\189\239\191\189 — c" },
+    { "abc\226\128\174def\226\129\166g\226\129\169|c|true|x", "abcdefg — c" },
+    { "שלום עולם|אמן|true|x", "שלום עולם — אמן" },
+  }
+  for _, case in ipairs(cases) do
+    local shown = track_of(case[1])
+    assert(shown == case[2], string.format("track %q: got %q, want %q", case[1], tostring(shown), case[2]))
+  end
+  -- The marquee too: a stray continuation byte after ASCII made an invalid unit.
+  for _, line in ipairs({ "a\128\128bcdefgh|c|true|x", string.rep("\255", 40) .. "|c|true|x" }) do
+    local shown = track_of(line, 3)
+    assert(utf8.len(shown), string.format("scrolled %q: invalid UTF-8 %q", line, shown))
+  end
+end
+
+-- Seeded property test: whatever bytes the helper prints, the status never
+-- raises, stays valid UTF-8, carries no C0/C1 control or bidi override, and
+-- the title stays within scroll_width cells. TEST_SEED reproduces a failure.
+do
+  local seed = tonumber(os.getenv("TEST_SEED")) or 20261216
+  math.randomseed(seed)
+  local pieces = {
+    "a", "Z", " ", "|", "true", "false", "com.apple.Music", "\27", "\27[", "\27]52;c;", "\7", "\27\\",
+    "\0", "\r\n", "\t", "\127", "\194\155", "\194\157", "\194", "\192\155", "\224\128", "\255", "\128",
+    "\237\160\128", "\244\144\128\128", "\226\128\174", "\226\129\166", "é", "e\204\129", "東京", "🎵",
+    "👩‍👩‍👧", "שלום", "مرحبا", "%", "%1", "\n",
+  }
+  local function cells(value)
+    local total = 0
+    for _ in value:gmatch("[\0-\127\194-\244][\128-\191]*") do total = total + 1 end
+    return total
+  end
+  local function random_bytes(count)
+    local parts = {}
+    for _ = 1, math.random(0, count) do parts[#parts + 1] = pieces[math.random(#pieces)] end
+    return table.concat(parts)
+  end
+  -- Mostly well-formed records with hostile fields, sometimes raw bytes.
+  local function random_line()
+    if math.random() < 0.15 then return random_bytes(24) end
+    return table.concat({
+      random_bytes(16), random_bytes(8), math.random() < 0.5 and "true" or "false", random_bytes(3),
+    }, "|")
+  end
+  for iteration = 1, 400 do
+    media = load_plugin()
+    helper_output = random_line()
+    local width = math.random(1, 12)
+    local cfg = media.apply_to_config({}, {
+      helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0, skip_handler = true,
+      keys = false, show_app_icon = math.random() < 0.5, scroll_width = width, scroll_speed = math.random(1, 4),
+      colors = { track = "#000001" },
+    })
+    for _ = 1, 3 do
+      clock_ms = clock_ms + cfg.update_interval
+      local ok, elements = pcall(media.get_status_elements, cfg)
+      local where = string.format("seed %d, iteration %d, output %q", seed, iteration, helper_output)
+      assert(ok, where .. ": raised " .. tostring(elements))
+      for i, element in ipairs(elements) do
+        local text = element.Text
+        if text then
+          assert(utf8.len(text), where .. ": invalid UTF-8 " .. string.format("%q", text))
+          assert(not text:find("[\0-\31\127]") and not text:find("\194[\128-\159]"),
+            where .. ": control character in " .. string.format("%q", text))
+          assert(not text:find("\226\128[\170-\174]") and not text:find("\226\129[\166-\169]"),
+            where .. ": bidi control in " .. string.format("%q", text))
+          if elements[i - 1] and elements[i - 1].Foreground and elements[i - 1].Foreground.Color == "#000001" then
+            -- Without column_width the plugin counts one cell per character.
+            assert(cells(text) <= width, where .. ": title wider than scroll_width")
+          end
+        end
+      end
+    end
+  end
+end
+
+-- A wall clock that steps back (NTP, a restored VM) must not freeze the
+-- helper schedule until it catches up: one-shot queries, the heartbeat and
+-- watcher restarts all go on, and a cache stamped in the future is not shown.
+do
+  local real_time = os.time
+  local fake_now = real_time()
+  os.time = function(t) if t then return real_time(t) end return fake_now end -- luacheck: ignore
+
+  media = load_plugin()
+  calls = {}
+  helper_output = "Song|Artist|true|com.apple.Music"
+  local cfg = media.apply_to_config({}, {
+    helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 60, skip_handler = true, keys = false,
+  })
+  media.get_status_elements(cfg)
+  fake_now = fake_now - 3600
+  helper_output = "Next|Artist|true|com.apple.Music"
+  local shown = texts(media.get_status_elements(cfg))
+  assert(#calls == 2, "a clock step back must not stop one-shot queries, got " .. #calls)
+  assert(shown:find("Next", 1, true), "one-shot must show the current track after a clock step back")
+
+  media = load_plugin()
+  background = {}
+  local dir = cache_dir .. "/clock"
+  assert(os.execute("mkdir -p '" .. dir .. "'"))
+  local watch_cfg = media.apply_to_config({}, {
+    helper_dir = "/fixture", cache_dir = dir, skip_handler = true, keys = false,
+  })
+  media.get_status_elements(watch_cfg)
+  assert(#background == 1, "watcher must start")
+  fake_now = fake_now - 3600
+  os.remove(dir .. "/nowplaying.heartbeat")
+  media.get_status_elements(watch_cfg)
+  assert(#background == 2, "a clock step back must not stop watcher restarts")
+  local beat_file = io.open(dir .. "/nowplaying.heartbeat")
+  assert(beat_file, "a clock step back must not stop the heartbeat")
+  beat_file:close()
+
+  local out = assert(io.open(dir .. "/nowplaying.out", "w"))
+  out:write((fake_now + 3600) .. "\nGhost|Band|true|com.apple.Music\n")
+  out:close()
+  assert(#media.get_status_elements(watch_cfg) == 0, "a cache stamped an hour ahead must not be shown")
+
+  os.time = real_time -- luacheck: ignore
+end
+
+-- `apps` adds or overrides the icon and color per bundle ID; a partial entry
+-- keeps the rest from the built-in map or the default.
+do
+  local function app_of(bundle_id, apps)
+    media = load_plugin()
+    helper_output = "Song||true|" .. bundle_id
+    local elements = media.get_status_elements(media.apply_to_config({}, {
+      helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0, skip_handler = true,
+      keys = false, apps = apps,
+    }))
+    return elements[2].Text, elements[1].Foreground.Color
+  end
+  local icon, color = app_of("com.tidal.desktop")
+  assert(icon == "󰝚 " and color == "#bb9af7", "unknown app: default icon")
+  icon, color = app_of("com.tidal.desktop", { ["com.tidal.desktop"] = { icon = "T", color = "#000003" } })
+  assert(icon == "T " and color == "#000003", "apps adds an app")
+  icon, color = app_of("com.spotify.client", { ["com.spotify.client"] = { color = "#000004" } })
+  assert(icon == "󰓇 " and color == "#000004", "a partial entry keeps the built-in icon")
+  icon = app_of("org.videolan.vlc", { ["org.videolan.vlc"] = { color = 5 }, [1] = "x", bad = "x" })
+  assert(icon == "󰝚 ", "odd apps entries fall back instead of raising")
+  icon, color = app_of("app.zen-browser.zen")
+  assert(icon == "󰖟 " and color == "#9ece6a", "more browsers get the browser icon")
+end
+
+-- Off macOS the helpers cannot run, so no keys are bound: a shared config
+-- keeps those chords for other things.
+do
+  wezterm.target_triple = "x86_64-unknown-linux-gnu"
+  media = load_plugin()
+  local linux_config = {}
+  local opts = media.apply_to_config(linux_config, { helper_dir = "/fixture", skip_handler = true })
+  assert(linux_config.keys == nil, "no media keys off macOS")
+  media.setup_keys(linux_config, "LEADER", opts)
+  assert(linux_config.keys == nil, "setup_keys must not bind keys off macOS")
+  wezterm.target_triple = "aarch64-apple-darwin"
+end
+
 os.execute("rm -rf '" .. cache_dir .. "'")
 print("ok")
