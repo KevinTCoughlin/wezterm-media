@@ -104,7 +104,7 @@ helper_output = ""
 handlers["update-status"](window, {})
 assert(status == "", "empty helper output must clear stale status")
 
-wezterm.target_triple = "x86_64-unknown-linux-gnu"
+wezterm.target_triple = "x86_64-pc-windows-msvc"
 local process_count = #calls
 handlers["update-status"](window, {})
 assert(status == "", "unsupported platforms must keep status empty")
@@ -574,7 +574,7 @@ do
     "a", "Z", " ", "|", "true", "false", "com.apple.Music", "\27", "\27[", "\27]52;c;", "\7", "\27\\",
     "\0", "\r\n", "\t", "\127", "\194\155", "\194\157", "\194", "\192\155", "\224\128", "\255", "\128",
     "\237\160\128", "\244\144\128\128", "\226\128\174", "\226\129\166", "é", "e\204\129", "東京", "🎵",
-    "👩‍👩‍👧", "שלום", "مرحبا", "%", "%1", "\n",
+    "👩‍👩‍👧", "שלום", "مرحبا", "%", "%1", "\n", "spotify", "chromium.instance42", ".instance", "playerctld",
   }
   local function cells(value)
     local total = 0
@@ -594,6 +594,8 @@ do
     }, "|")
   end
   for iteration = 1, 400 do
+    -- Both backends print the same record; Linux adds player-name icons.
+    wezterm.target_triple = math.random() < 0.5 and "x86_64-unknown-linux-gnu" or "aarch64-apple-darwin"
     media = load_plugin()
     helper_output = random_line()
     local width = math.random(1, 12)
@@ -623,6 +625,7 @@ do
       end
     end
   end
+  wezterm.target_triple = "aarch64-apple-darwin"
 end
 
 -- A wall clock that steps back (NTP, a restored VM) must not freeze the
@@ -695,16 +698,123 @@ do
   assert(icon == "󰖟 " and color == "#9ece6a", "more browsers get the browser icon")
 end
 
--- Off macOS the helpers cannot run, so no keys are bound: a shared config
+-- Where no helper can run (Windows), no keys are bound: a shared config
 -- keeps those chords for other things.
 do
+  wezterm.target_triple = "x86_64-pc-windows-msvc"
+  media = load_plugin()
+  local windows_config = {}
+  local opts = media.apply_to_config(windows_config, { helper_dir = "/fixture", skip_handler = true, keys = {} })
+  assert(windows_config.keys == nil, "no media keys where nothing can run")
+  media.setup_keys(windows_config, "LEADER", opts)
+  assert(windows_config.keys == nil, "setup_keys must not bind keys where nothing can run")
+  wezterm.target_triple = "aarch64-apple-darwin"
+end
+
+-- Linux: Now Playing from MPRIS through helpers/nowplaying-mpris.
+do
   wezterm.target_triple = "x86_64-unknown-linux-gnu"
+  local function linux_status(opts, output)
+    media = load_plugin()
+    calls = {}
+    helper_output = output
+    local cfg = media.apply_to_config({}, opts)
+    return media, cfg, texts(media.get_status_elements(cfg))
+  end
+
+  local _, _, shown = linux_status({ helper_dir = "/fixture", helper_mode = "oneshot", skip_handler = true,
+    show_app_icon = false, scroll_width = 100 }, "Song|Artist|true|spotify")
+  assert(calls[1][1] == "/fixture/nowplaying-mpris" and #calls[1] == 1, "Linux runs nowplaying-mpris")
+  assert(shown:find("Song — Artist", 1, true), "Linux track shown: " .. shown)
+
+  -- players / ignore_players reach the helper as one argument each; bad
+  -- names are dropped, strings and lists both work.
+  linux_status({ helper_dir = "/fixture", helper_mode = "oneshot", skip_handler = true,
+    players = { "spotify", "%any", "bad name", "-x;rm", 5 }, ignore_players = "firefox, chromium" }, "")
+  assert(table.concat(calls[1], " ") ==
+    "/fixture/nowplaying-mpris --players spotify,%any --ignore firefox,chromium",
+    "player options: " .. table.concat(calls[1], " "))
+  linux_status({ helper_dir = "/fixture", helper_mode = "oneshot", skip_handler = true,
+    players = { "-bad" }, ignore_players = {} }, "")
+  assert(#calls[1] == 1, "no valid names: no player options")
+
+  -- Player instances map to icons by name; `apps` works with player names.
+  local function icon_of(player, apps)
+    local _, _, text = linux_status({ helper_dir = "/fixture", helper_mode = "oneshot", skip_handler = true,
+      apps = apps, scroll_width = 100 }, "Song|Artist|true|" .. player)
+    return text:match("^(.-) ")
+  end
+  assert(icon_of("spotify") == "󰓇", "spotify icon")
+  assert(icon_of("chromium.instance4242") == "󰖟", "instance suffix stripped for the icon")
+  assert(icon_of("firefox.instance_1_92") == "󰖟", "firefox instance")
+  assert(icon_of("org.gnome.Music") == "󰎆", "dotted player names are not cut")
+  assert(icon_of("mystery") == "󰝚", "unknown players get the default icon")
+  assert(icon_of("mpv", { mpv = { icon = "M" } }) == "M", "apps entries use player names")
+
+  -- Watch mode: the Linux helper with the watch arguments after the options,
+  -- and the cache under XDG_CACHE_HOME or ~/.cache.
+  media = load_plugin()
+  background = {}
+  local linux_watch = media.apply_to_config({}, { helper_dir = "/fixture", cache_dir = cache_dir,
+    skip_handler = true, keys = false, players = "spotify" })
+  media.get_status_elements(linux_watch)
+  assert(table.concat(background[1], " ") == "/fixture/nowplaying-mpris --players spotify --watch "
+    .. cache_dir .. "/nowplaying.out " .. cache_dir .. "/nowplaying.heartbeat 1",
+    "Linux watcher command: " .. table.concat(background[1] or {}, " "))
+  local default_cache = media.apply_to_config({}, { skip_handler = true, keys = false }).cache_dir
+  local xdg = os.getenv("XDG_CACHE_HOME")
+  local expected_cache = (xdg and xdg ~= "" and xdg or os.getenv("HOME") .. "/.cache") .. "/wezterm-media"
+  assert(default_cache == expected_cache, "Linux cache dir: " .. default_cache)
+
+  -- No volume on Linux: osascript is never run.
+  calls = {}
+  linux_status({ helper_dir = "/fixture", helper_mode = "oneshot", skip_handler = true, show_volume = true },
+    "Song|Artist|true|spotify")
+  for _, command in ipairs(calls) do assert(command[1] ~= "osascript", "no osascript on Linux") end
+
+  -- Keys are opt-in on Linux: the default options bind nothing.
   media = load_plugin()
   local linux_config = {}
   local opts = media.apply_to_config(linux_config, { helper_dir = "/fixture", skip_handler = true })
-  assert(linux_config.keys == nil, "no media keys off macOS")
-  media.setup_keys(linux_config, "LEADER", opts)
-  assert(linux_config.keys == nil, "setup_keys must not bind keys off macOS")
+  assert(linux_config.keys == nil, "no media keys on Linux by default")
+
+  -- An explicit keys table binds play/pause, next and previous to playerctl,
+  -- aimed at the player on show; no volume keys.
+  media = load_plugin()
+  helper_output = "Song|Artist|true|chromium.instance42"
+  linux_config = {}
+  opts = media.apply_to_config(linux_config, { helper_dir = "/fixture", skip_handler = true,
+    helper_mode = "oneshot", refresh_interval = 0, keys = {}, players = { "spotify", "%any" } })
+  assert(#linux_config.keys == 3, "three playerctl bindings")
+  assert(linux_config.keys[1].key == "Space" and linux_config.keys[1].mods == "OPT|SHIFT", "default chord")
+  calls = {}
+  linux_config.keys[1].action()
+  assert(table.concat(calls[1], " ") == "playerctl --player=spotify,%any play-pause",
+    "before anything is shown, keys follow `players`: " .. table.concat(calls[1], " "))
+  media.get_status_elements(opts)
+  calls = {}
+  linux_config.keys[1].action()
+  linux_config.keys[2].action()
+  linux_config.keys[3].action()
+  assert(table.concat(calls[1], " ") == "playerctl --player=chromium.instance42 play-pause", "play/pause")
+  assert(table.concat(calls[2], " ") == "playerctl --player=chromium.instance42 next", "next")
+  assert(table.concat(calls[3], " ") == "playerctl --player=chromium.instance42 previous", "previous")
+
+  -- A hostile player ID never becomes a playerctl option.
+  helper_output = "Song|Artist|true|--player=evil x"
+  media.get_status_elements(opts)
+  calls = {}
+  linux_config.keys[1].action()
+  assert(table.concat(calls[1], " ") == "playerctl --player=spotify,%any play-pause", "invalid ID ignored")
+
+  -- setup_keys is an explicit call, so it binds on Linux too.
+  media = load_plugin()
+  local leader_linux = {}
+  media.setup_keys(leader_linux, "LEADER", { helper_dir = "/fixture" })
+  assert(#leader_linux.keys == 3, "setup_keys binds three keys on Linux")
+  calls = {}
+  leader_linux.keys[2].action()
+  assert(table.concat(calls[1], " ") == "playerctl next", "leader next runs playerctl")
   wezterm.target_triple = "aarch64-apple-darwin"
 end
 

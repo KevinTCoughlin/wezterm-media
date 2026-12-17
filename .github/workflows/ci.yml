@@ -13,17 +13,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install tools
-        run: sudo apt-get update -qq && sudo apt-get install -y lua5.4 shellcheck
+        # playerctl, gdbus, dbus-run-session and PyGObject for the MPRIS tests
+        # on a private bus.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lua5.4 shellcheck playerctl libglib2.0-bin \
+            dbus-daemon dbus-bin python3-gi gir1.2-glib-2.0
       - name: Check Lua syntax
         run: find . -name '*.lua' -print0 | xargs -0 -n1 luac -p
       - name: Check shell helpers
         run: |
-          shellcheck helpers/mediactl helpers/nowplaying
-          bash -n helpers/mediactl helpers/nowplaying
+          shellcheck helpers/mediactl helpers/nowplaying helpers/nowplaying-mpris \
+            tests/test-mpris.sh tests/test-mpris-bus.sh
+          bash -n helpers/mediactl helpers/nowplaying helpers/nowplaying-mpris
       - name: Run tests
         run: |
           lua tests/test.lua .
           bash tests/test-nowplaying.sh .
+          bash tests/test-mpris.sh .
+          REQUIRE_MPRIS_BUS=1 bash tests/test-mpris-bus.sh .
           helpers/mediactl --help
           test -z "$(helpers/nowplaying)"
 
