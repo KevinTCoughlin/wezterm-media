@@ -19,6 +19,10 @@ System-wide Now Playing status bar and media controls for [WezTerm](https://wezf
 - WezTerm terminal
 - [Nerd Font](https://www.nerdfonts.com/) for icons
 
+On other platforms the plugin logs once that it is macOS-only, binds no keys
+and shows only the date (with `show_date`), so a config shared with Linux or
+Windows machines can load it unconditionally.
+
 ## Installation
 
 ### Using WezTerm Plugin Manager

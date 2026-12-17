@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Track text that is not valid UTF-8 shows U+FFFD instead of making WezTerm
+  reject the status, which blanked the whole bar (date and other plugins
+  included) on every tick. The repair runs before control characters are
+  blanked, so an overlong encoding of ESC cannot slip through. Unterminated
+  bidi embeddings, overrides and isolates (U+202A–U+202E, U+2066–U+2069) are
+  dropped so a title cannot reverse the rest of the bar.
+- A wall clock that steps back no longer freezes the helper schedule until it
+  catches up: one-shot queries, the watch-mode heartbeat and watcher restarts
+  carry on, and a cache stamped in the future counts as stale.
+- Off macOS, `apply_to_config` and `setup_keys` bind no keys. The helpers
+  cannot run there, so the bindings only logged errors and took chords a
+  shared config may use for something else. The status bar still renders
+  `show_date`.
+
 - The title scroll and equalizer advance by elapsed time, one frame per
   `update_interval`, instead of one frame per render. Each WezTerm window
   renders the status, so with N windows they used to animate N times too fast;
