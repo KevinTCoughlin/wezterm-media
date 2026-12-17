@@ -80,6 +80,11 @@ media.apply_to_config(config, {
   date_format = "%a %b %-d %H:%M",
   separator = "  │  ",       -- between media and date
 
+  -- Icons per app bundle ID, over the built-in ones (see Supported Apps)
+  apps = {
+    ["com.tidal.desktop"] = { icon = "󰝚", color = "#7dcfff" },
+  },
+
   -- Colors (any field can be overridden; eq defaults to the app's color)
   colors = {
     track = "#c0caf5", controls = "#7dcfff", play = "#9ece6a",
@@ -190,8 +195,12 @@ Works with any app that uses macOS MediaRemote framework:
 | Spotify | 󰓇 |
 | Apple Podcasts | 󰦔 |
 | Apple TV | 󰕼 |
-| Chrome, Firefox, Safari, Arc | 󰖟 |
+| Chrome, Firefox, Safari, Arc, Edge, Brave, Chromium, Vivaldi, Opera, Zen, Orion (and Canary, Developer Edition, Technology Preview) | 󰖟 |
 | Other apps | 󰝚 |
+
+Add or override an app with the `apps` option, keyed by bundle ID
+(`osascript -e 'id of app "TIDAL"'` prints it). An entry may set only `icon`
+or only `color`.
 
 ## How It Works
 

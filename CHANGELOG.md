@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add an `apps` option that sets the icon and color per app bundle ID over the
+  built-in map. Chromium, Chrome Canary, Firefox Developer Edition, Safari
+  Technology Preview, Vivaldi, Opera, Zen and Orion now get the browser icon.
 - Track text that is not valid UTF-8 shows U+FFFD instead of making WezTerm
   reject the status, which blanked the whole bar (date and other plugins
   included) on every tick. The repair runs before control characters are

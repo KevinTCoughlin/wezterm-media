@@ -671,6 +671,30 @@ do
   os.time = real_time -- luacheck: ignore
 end
 
+-- `apps` adds or overrides the icon and color per bundle ID; a partial entry
+-- keeps the rest from the built-in map or the default.
+do
+  local function app_of(bundle_id, apps)
+    media = load_plugin()
+    helper_output = "Song||true|" .. bundle_id
+    local elements = media.get_status_elements(media.apply_to_config({}, {
+      helper_dir = "/fixture", helper_mode = "oneshot", refresh_interval = 0, skip_handler = true,
+      keys = false, apps = apps,
+    }))
+    return elements[2].Text, elements[1].Foreground.Color
+  end
+  local icon, color = app_of("com.tidal.desktop")
+  assert(icon == "󰝚 " and color == "#bb9af7", "unknown app: default icon")
+  icon, color = app_of("com.tidal.desktop", { ["com.tidal.desktop"] = { icon = "T", color = "#000003" } })
+  assert(icon == "T " and color == "#000003", "apps adds an app")
+  icon, color = app_of("com.spotify.client", { ["com.spotify.client"] = { color = "#000004" } })
+  assert(icon == "󰓇 " and color == "#000004", "a partial entry keeps the built-in icon")
+  icon = app_of("org.videolan.vlc", { ["org.videolan.vlc"] = { color = 5 }, [1] = "x", bad = "x" })
+  assert(icon == "󰝚 ", "odd apps entries fall back instead of raising")
+  icon, color = app_of("app.zen-browser.zen")
+  assert(icon == "󰖟 " and color == "#9ece6a", "more browsers get the browser icon")
+end
+
 -- Off macOS the helpers cannot run, so no keys are bound: a shared config
 -- keeps those chords for other things.
 do

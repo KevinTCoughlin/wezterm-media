@@ -33,6 +33,7 @@ local defaults = {
   show_date = false,
   date_format = "%a %b %-d %H:%M",
   separator = "  │  ",
+  apps = {},               -- bundle ID -> { icon = ..., color = ... }, over the built-in map
   colors = {
     eq = nil,              -- nil: use the app's color
     track = "#c0caf5",
@@ -84,6 +85,14 @@ local app_icons = {
   ["com.microsoft.edgemac"] = { icon = "󰖟", color = "#9ece6a" },
   ["com.brave.Browser"] = { icon = "󰖟", color = "#9ece6a" },
   ["company.thebrowser.Browser"] = { icon = "󰖟", color = "#9ece6a" }, -- Arc
+  ["org.chromium.Chromium"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.google.Chrome.canary"] = { icon = "󰖟", color = "#9ece6a" },
+  ["org.mozilla.firefoxdeveloperedition"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.apple.SafariTechnologyPreview"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.vivaldi.Vivaldi"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.operasoftware.Opera"] = { icon = "󰖟", color = "#9ece6a" },
+  ["app.zen-browser.zen"] = { icon = "󰖟", color = "#9ece6a" },
+  ["com.kagi.kagimacOS"] = { icon = "󰖟", color = "#9ece6a" }, -- Orion
 }
 
 local default_icon = { icon = "󰝚", color = "#bb9af7" }
@@ -209,6 +218,21 @@ local function merge_opts(opts)
   merged.colors = copy(defaults.colors)
   if type(opts.colors) == "table" then
     for k, v in pairs(opts.colors) do merged.colors[k] = v end
+  end
+
+  -- `apps` entries may set just icon or just color; the rest comes from the
+  -- built-in entry for that bundle ID, or the default icon.
+  merged.apps = {}
+  if type(opts.apps) == "table" then
+    for bundle_id, app in pairs(opts.apps) do
+      if type(bundle_id) == "string" and type(app) == "table" then
+        local base = app_icons[bundle_id] or default_icon
+        merged.apps[bundle_id] = {
+          icon = type(app.icon) == "string" and app.icon or base.icon,
+          color = type(app.color) == "string" and app.color or base.color,
+        }
+      end
+    end
   end
 
   if opts.keys == false then
@@ -403,8 +427,8 @@ local function volume_icon(volume)
   return icons.vol_high
 end
 
-local function get_app_icon(bundle_id)
-  return app_icons[bundle_id] or default_icon
+local function get_app_icon(bundle_id, cfg)
+  return cfg.apps[bundle_id] or app_icons[bundle_id] or default_icon
 end
 
 local function run_command(command, label)
@@ -443,7 +467,7 @@ function M.get_status_elements(opts)
   if now_playing then
     local track = now_playing.track
     local is_playing = now_playing.is_playing
-    local app = get_app_icon(now_playing.bundle_id)
+    local app = get_app_icon(now_playing.bundle_id, cfg)
     local eq_frames = eq_styles[cfg.eq_style] or eq_styles.wave
 
     -- Animation is driven by the clock, not by render count (see frames_since).
