@@ -33,7 +33,9 @@ local defaults = {
   show_date = false,
   date_format = "%a %b %-d %H:%M",
   separator = "  │  ",
-  apps = {},               -- bundle ID -> { icon = ..., color = ... }, over the built-in map
+  apps = {},               -- bundle ID (Linux: player name) -> { icon = ..., color = ... }
+  players = nil,           -- Linux: MPRIS player names, most preferred first ("spotify", "%any")
+  ignore_players = nil,    -- Linux: MPRIS player names never to show
   colors = {
     eq = nil,              -- nil: use the app's color
     track = "#c0caf5",
@@ -93,6 +95,24 @@ local app_icons = {
   ["com.operasoftware.Opera"] = { icon = "󰖟", color = "#9ece6a" },
   ["app.zen-browser.zen"] = { icon = "󰖟", color = "#9ece6a" },
   ["com.kagi.kagimacOS"] = { icon = "󰖟", color = "#9ece6a" }, -- Orion
+  -- Linux: MPRIS player names, without any ".instance…" suffix.
+  ["spotify"] = { icon = "󰓇", color = "#1DB954" },
+  ["firefox"] = { icon = "󰖟", color = "#9ece6a" },
+  ["chromium"] = { icon = "󰖟", color = "#9ece6a" },
+  ["chrome"] = { icon = "󰖟", color = "#9ece6a" },
+  ["brave"] = { icon = "󰖟", color = "#9ece6a" },
+  ["vivaldi"] = { icon = "󰖟", color = "#9ece6a" },
+  ["opera"] = { icon = "󰖟", color = "#9ece6a" },
+  ["edge"] = { icon = "󰖟", color = "#9ece6a" },
+  ["zen"] = { icon = "󰖟", color = "#9ece6a" },
+  ["vlc"] = { icon = "󰕼", color = "#e0af68" },
+  ["mpv"] = { icon = "󰕼", color = "#bb9af7" },
+  ["rhythmbox"] = { icon = "󰎆", color = "#7aa2f7" },
+  ["elisa"] = { icon = "󰎆", color = "#7aa2f7" },
+  ["strawberry"] = { icon = "󰎆", color = "#7aa2f7" },
+  ["audacious"] = { icon = "󰎆", color = "#7aa2f7" },
+  ["org.gnome.Music"] = { icon = "󰎆", color = "#7aa2f7" },
+  ["io.bassi.Amberol"] = { icon = "󰎆", color = "#7aa2f7" },
 }
 
 local default_icon = { icon = "󰝚", color = "#bb9af7" }
@@ -119,18 +139,50 @@ local function default_helper_dir()
   return plugin_dir .. "../helpers"
 end
 
--- Must match CACHE_ROOT in helpers/nowplaying.
+local function is_macos()
+  return type(wezterm.target_triple) == "string"
+    and wezterm.target_triple:find("apple%-darwin") ~= nil
+end
+
+local function is_linux()
+  return type(wezterm.target_triple) == "string"
+    and wezterm.target_triple:find("linux") ~= nil
+end
+
+-- Must match CACHE_ROOT in helpers/nowplaying on macOS. On Linux the
+-- watcher creates the directory it is given.
 local function default_cache_dir()
   local base = os.getenv("XDG_CACHE_HOME")
   if not base or base == "" then
-    base = (os.getenv("HOME") or "") .. "/Library/Caches"
+    base = (os.getenv("HOME") or "") .. (is_linux() and "/.cache" or "/Library/Caches")
   end
   return base .. "/wezterm-media"
 end
 
-local function is_macos()
-  return type(wezterm.target_triple) == "string"
-    and wezterm.target_triple:find("apple%-darwin") ~= nil
+-- MPRIS player names as `playerctl -l` prints them, or "%any".
+local function valid_player_name(name)
+  return type(name) == "string" and (name == "%any" or name:match("^[%w_][%w_.%-]*$") ~= nil)
+end
+
+-- `players` / `ignore_players`: a list or a comma-separated string, to the
+-- comma-separated form the helper takes. Invalid names are dropped; nil when
+-- nothing is left.
+local function player_list(value)
+  if type(value) == "string" then
+    local list = {}
+    for name in value:gmatch("[^,%s]+") do table.insert(list, name) end
+    value = list
+  end
+  if type(value) ~= "table" then return nil end
+  local names = {}
+  for _, name in ipairs(value) do
+    if valid_player_name(name) then
+      table.insert(names, name)
+    else
+      wezterm.log_error("wezterm-media: ignoring invalid player name " .. string.format("%q", tostring(name)))
+    end
+  end
+  return #names > 0 and table.concat(names, ",") or nil
 end
 
 -- Terminal cells a character takes. WezTerm's column_width knows wide (East
@@ -253,6 +305,10 @@ local function merge_opts(opts)
   merged.scroll_speed = whole(merged.scroll_speed, defaults.scroll_speed, 1, 1000)
   if type(merged.scroll_padding) ~= "string" then merged.scroll_padding = defaults.scroll_padding end
   merged.refresh_interval = math.max(0, tonumber(merged.refresh_interval) or defaults.refresh_interval)
+  merged.players = player_list(merged.players)
+  merged.ignore_players = player_list(merged.ignore_players)
+  -- On Linux the media keys are opt-in: only an explicit `keys` table binds them.
+  merged.keys_explicit = type(opts.keys) == "table"
   merged.helper_dir = merged.helper_dir or default_helper_dir()
   merged.cache_dir = merged.cache_dir or default_cache_dir()
   merged._wezterm_media_merged = true
@@ -311,6 +367,27 @@ local function due(since, now, interval)
   return not since or now < since or now - since >= interval
 end
 
+-- The Now Playing helper for this platform, with `extra` arguments after the
+-- options. macOS: nowplaying (MediaRemote); Linux: nowplaying-mpris (MPRIS).
+local function helper_command(cfg, extra)
+  local command
+  if is_linux() then
+    command = { cfg.helper_dir .. "/nowplaying-mpris" }
+    if cfg.players then
+      table.insert(command, "--players")
+      table.insert(command, cfg.players)
+    end
+    if cfg.ignore_players then
+      table.insert(command, "--ignore")
+      table.insert(command, cfg.ignore_players)
+    end
+  else
+    command = { cfg.helper_dir .. "/nowplaying" }
+  end
+  for _, arg in ipairs(extra or {}) do table.insert(command, arg) end
+  return command
+end
+
 -- One-shot mode: run the helper at most once per refresh_interval.
 local function query_oneshot(cfg, now)
   if not due(state.queried_at, now, cfg.refresh_interval) then
@@ -318,7 +395,7 @@ local function query_oneshot(cfg, now)
   end
   state.queried_at = now
 
-  local success, output, stderr = utils.safe_run({ cfg.helper_dir .. "/nowplaying" })
+  local success, output, stderr = utils.safe_run(helper_command(cfg))
   if not success or not output then
     if not helper_error_reported and stderr and stderr ~= "" then
       wezterm.log_error("nowplaying helper failed: " .. stderr)
@@ -367,11 +444,10 @@ local function query_watch(cfg, now)
   -- Missing or stale: (re)start the watcher, at most every 10 seconds.
   if due(state.spawned_at, now, 10) then
     state.spawned_at = now
-    local helper = cfg.helper_dir .. "/nowplaying"
+    local command = helper_command(cfg, { "--watch", output_path, heartbeat_path, tostring(interval) })
+    local helper = command[1]
     -- Raises when the helper is missing or not executable.
-    local ok, err = pcall(wezterm.background_child_process, {
-      helper, "--watch", output_path, heartbeat_path, tostring(interval),
-    })
+    local ok, err = pcall(wezterm.background_child_process, command)
     if ok then
       helper_error_reported = false
     elseif not helper_error_reported then
@@ -383,11 +459,11 @@ local function query_watch(cfg, now)
   return nil
 end
 
--- Logs once that this platform is unsupported; true on macOS.
+-- Logs once that this platform is unsupported; true on macOS and Linux.
 local function supported()
-  if is_macos() then return true end
+  if is_macos() or is_linux() then return true end
   if not warned_unsupported then
-    wezterm.log_error("wezterm-media is only supported on macOS")
+    wezterm.log_error("wezterm-media is only supported on macOS and Linux")
     warned_unsupported = true
   end
   return false
@@ -398,13 +474,16 @@ local function get_now_playing(cfg)
 
   local now = os.time()
   if cfg.helper_mode == "oneshot" then
-    return query_oneshot(cfg, now)
+    state.shown = query_oneshot(cfg, now)
+  else
+    state.shown = query_watch(cfg, now)
   end
-  return query_watch(cfg, now)
+  return state.shown
 end
 
--- System output volume (0-100), refreshed at most every 5 seconds.
+-- System output volume (0-100), refreshed at most every 5 seconds. macOS only.
 local function get_volume(cfg)
+  if not is_macos() then return nil end
   local now = os.time()
   if not due(state.volume_at, now, math.max(5, cfg.refresh_interval)) then
     return state.volume
@@ -427,8 +506,13 @@ local function volume_icon(volume)
   return icons.vol_high
 end
 
+-- On Linux the ID is an MPRIS player instance ("chromium.instance42"); the
+-- player name without the instance suffix also matches.
 local function get_app_icon(bundle_id, cfg)
-  return cfg.apps[bundle_id] or app_icons[bundle_id] or default_icon
+  local app = cfg.apps[bundle_id] or app_icons[bundle_id]
+  if app or type(bundle_id) ~= "string" then return app or default_icon end
+  local player = bundle_id:gsub("%.instance[%w_]*$", "")
+  return cfg.apps[player] or app_icons[player] or default_icon
 end
 
 local function run_command(command, label)
@@ -436,6 +520,21 @@ local function run_command(command, label)
   if not ok then
     wezterm.log_error(label .. " failed: " .. (err or "unknown error"))
   end
+end
+
+-- playerctl for the media keys on Linux. It targets the player on show (the
+-- helper's last answer), else the `players` preference, else playerctl's
+-- own choice (playerctld's most recent player when it runs).
+local function playerctl_command(cfg, verb)
+  local command = { "playerctl" }
+  local shown = state.shown and state.shown.bundle_id
+  if valid_player_name(shown) and shown ~= "%any" then
+    table.insert(command, "--player=" .. shown)
+  elseif cfg and cfg.players then
+    table.insert(command, "--player=" .. cfg.players)
+  end
+  table.insert(command, verb)
+  return command
 end
 
 local function volume_command(delta)
@@ -555,27 +654,39 @@ function M.apply_to_config(config, opts)
     end)
   end
 
-  -- The helpers are macOS-only. Elsewhere the bindings could only log an
-  -- error, and they would swallow keys a shared config uses for other things.
-  if merged.keys and supported() then
+  -- macOS binds the keys by default. On Linux they run playerctl and are
+  -- opt-in (an explicit `keys` table), so a config shared with other
+  -- machines keeps those chords; volume stays with the desktop's own keys.
+  -- Elsewhere nothing can run, and the bindings would only swallow keys.
+  local bind_keys = merged.keys and supported() and (is_macos() or merged.keys_explicit)
+  if bind_keys then
     config.keys = config.keys or {}
     local helper_dir = merged.helper_dir
     local k = merged.keys
 
-    local bindings = {
-      { key = k.play_pause, cmd = { helper_dir .. "/mediactl", "togglePlayPause" }, label = "play/pause" },
-      { key = k.next_track, cmd = { helper_dir .. "/mediactl", "next" }, label = "next track" },
-      { key = k.prev_track, cmd = { helper_dir .. "/mediactl", "previous" }, label = "previous track" },
-      { key = k.vol_up, cmd = volume_command(10), label = "volume up" },
-      { key = k.vol_down, cmd = volume_command(-10), label = "volume down" },
-    }
+    local bindings
+    if is_macos() then
+      bindings = {
+        { key = k.play_pause, cmd = { helper_dir .. "/mediactl", "togglePlayPause" }, label = "play/pause" },
+        { key = k.next_track, cmd = { helper_dir .. "/mediactl", "next" }, label = "next track" },
+        { key = k.prev_track, cmd = { helper_dir .. "/mediactl", "previous" }, label = "previous track" },
+        { key = k.vol_up, cmd = volume_command(10), label = "volume up" },
+        { key = k.vol_down, cmd = volume_command(-10), label = "volume down" },
+      }
+    else
+      bindings = {
+        { key = k.play_pause, verb = "play-pause", label = "play/pause" },
+        { key = k.next_track, verb = "next", label = "next track" },
+        { key = k.prev_track, verb = "previous", label = "previous track" },
+      }
+    end
     for _, b in ipairs(bindings) do
       if b.key then
         table.insert(config.keys, {
           key = b.key,
           mods = k.mods,
           action = wezterm.action_callback(function()
-            run_command(b.cmd, b.label)
+            run_command(b.cmd or playerctl_command(merged, b.verb), b.label)
           end),
         })
       end
@@ -588,25 +699,40 @@ end
 -- Leader-style bindings matching wezterm-apple-music:
 -- <mods> m play/pause, > next, < previous, + volume up, _ volume down.
 -- `opts` may be the table returned by apply_to_config().
+-- On Linux (an explicit call, so opt-in) the first three run playerctl.
 function M.setup_keys(config, mods, opts)
   if not supported() then return end
   mods = mods or "LEADER"
   local helper_dir = (opts and opts.helper_dir) or default_helper_dir()
   config.keys = config.keys or {}
 
-  local bindings = {
-    { key = "m", cmd = { helper_dir .. "/mediactl", "togglePlayPause" }, label = "play/pause" },
-    { key = ">", shift = true, cmd = { helper_dir .. "/mediactl", "next" }, label = "next track" },
-    { key = "<", shift = true, cmd = { helper_dir .. "/mediactl", "previous" }, label = "previous track" },
-    { key = "+", shift = true, cmd = volume_command(10), label = "volume up" },
-    { key = "_", shift = true, cmd = volume_command(-10), label = "volume down" },
-  }
+  local bindings
+  if is_macos() then
+    bindings = {
+      { key = "m", cmd = { helper_dir .. "/mediactl", "togglePlayPause" }, label = "play/pause" },
+      { key = ">", shift = true, cmd = { helper_dir .. "/mediactl", "next" }, label = "next track" },
+      { key = "<", shift = true, cmd = { helper_dir .. "/mediactl", "previous" }, label = "previous track" },
+      { key = "+", shift = true, cmd = volume_command(10), label = "volume up" },
+      { key = "_", shift = true, cmd = volume_command(-10), label = "volume down" },
+    }
+  else
+    local cfg = opts and opts._wezterm_media_merged and opts or merge_opts(opts)
+    bindings = {
+      { key = "m", verb = "play-pause", label = "play/pause" },
+      { key = ">", shift = true, verb = "next", label = "next track" },
+      { key = "<", shift = true, verb = "previous", label = "previous track" },
+    }
+    for _, b in ipairs(bindings) do
+      local verb = b.verb
+      b.cmd = function() return playerctl_command(cfg, verb) end
+    end
+  end
   for _, b in ipairs(bindings) do
     table.insert(config.keys, {
       key = b.key,
       mods = b.shift and (mods .. "|SHIFT") or mods,
       action = wezterm.action_callback(function()
-        run_command(b.cmd, b.label)
+        run_command(type(b.cmd) == "function" and b.cmd() or b.cmd, b.label)
       end),
     })
   end

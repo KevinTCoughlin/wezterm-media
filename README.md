@@ -1,11 +1,11 @@
 # wezterm-media
 
-System-wide Now Playing status bar and media controls for [WezTerm](https://wezfurlong.org/wezterm/) on macOS.
+System-wide Now Playing status bar and media controls for [WezTerm](https://wezfurlong.org/wezterm/) on macOS and Linux.
 
 ## Features
 
 - **Now Playing display** in WezTerm status bar with animated equalizer
-- **System-wide media detection** - works with Apple Music, Spotify, browsers, and any app using MediaRemote
+- **System-wide media detection** - works with Apple Music, Spotify, browsers, and any app using MediaRemote (macOS) or MPRIS (Linux)
 - **Media controls** via keyboard shortcuts - play/pause, next, previous, volume
 - **App-aware icons** - different icons for music apps, browsers, podcasts, etc.
 - **Scrolling marquee** for long track names
@@ -14,14 +14,51 @@ System-wide Now Playing status bar and media controls for [WezTerm](https://wezf
 
 ## Requirements
 
-- macOS 14+ (Sonoma or later)
-- Xcode Command Line Tools (`xcrun swift`/`swiftc`)
 - WezTerm terminal
 - [Nerd Font](https://www.nerdfonts.com/) for icons
+- macOS: macOS 14+ (Sonoma or later) and the Xcode Command Line Tools
+  (`xcrun swift`/`swiftc`)
+- Linux: a D-Bus session with MPRIS players (Spotify, browsers, VLC, mpv,
+  Rhythmbox, ...), plus [playerctl](https://github.com/altdesktop/playerctl)
+  (`dnf install playerctl`, `apt install playerctl`, `pacman -S playerctl`).
+  Without playerctl the helper falls back to `gdbus` (GLib, installed on
+  most desktops) for the status, but media keys need playerctl. Also bash,
+  coreutils `timeout` and util-linux `flock`.
 
-On other platforms the plugin logs once that it is macOS-only, binds no keys
-and shows only the date (with `show_date`), so a config shared with Linux or
-Windows machines can load it unconditionally.
+On other platforms (Windows) the plugin logs once that it is unsupported,
+binds no keys and shows only the date (with `show_date`), so a shared config
+can load it unconditionally.
+
+### Linux
+
+```lua
+media.apply_to_config(config, {
+  -- MPRIS player names, most preferred first, as `playerctl -l` prints them.
+  -- A name also matches its instances ("chromium" matches
+  -- "chromium.instance42"); "%any" stands for every other player.
+  players = { "spotify", "%any" },     -- default: every player
+  ignore_players = { "kdeconnect" },  -- never shown
+  keys = {},                          -- opt in to the media keys (below)
+})
+```
+
+- **Which player is shown:** among the candidates, in order, the first
+  Playing player, else the first Paused one. Stopped players are not shown.
+  Without `players`, every player counts, with
+  [playerctld](https://github.com/altdesktop/playerctl#playerctld) (the most
+  recently active player, when the daemon runs) first.
+- **Media keys** are opt-in on Linux, so a config shared with a Mac does not
+  take those chords on Linux by default. Pass a `keys` table, even `{}` for
+  the default chords, or call `setup_keys`. Play/pause, next and previous run
+  `playerctl` on the player that is shown (else on `players`). There are no
+  volume keys or `show_volume` on Linux; the desktop's own volume keys
+  handle that.
+- **Icons:** `apps` entries and the built-in icons are keyed by player name
+  (`spotify`, `firefox`, `vlc`, ...) on Linux.
+- **Limits on hung players:** each D-Bus query is limited to 1 second and
+  each pass to 2 seconds, so a hung player cannot stall the bar. In the
+  default watch mode, queries run in a background process. Its cache lives
+  in `$XDG_CACHE_HOME/wezterm-media` (default `~/.cache/wezterm-media`).
 
 ## Installation
 
@@ -80,7 +117,7 @@ media.apply_to_config(config, {
   date_format = "%a %b %-d %H:%M",
   separator = "  │  ",       -- between media and date
 
-  -- Icons per app bundle ID, over the built-in ones (see Supported Apps)
+  -- Icons per app bundle ID (Linux: player name), over the built-in ones
   apps = {
     ["com.tidal.desktop"] = { icon = "󰝚", color = "#7dcfff" },
   },
@@ -91,7 +128,7 @@ media.apply_to_config(config, {
     pause = "#f7768e", volume = "#bb9af7", date = "#565f89",
   },
 
-  -- Key bindings (set keys = false to disable)
+  -- Key bindings (set keys = false to disable; on Linux, opt-in: see Linux)
   keys = {
     mods = "OPT|SHIFT",      -- modifier keys
     play_pause = "Space",    -- Opt+Shift+Space
@@ -158,6 +195,14 @@ clients cannot reliably access MediaRemote there.
 ~/.config/wezterm/plugins/wezterm-media/helpers/mediactl previous
 ```
 
+On Linux the helper is `nowplaying-mpris` (cache in `~/.cache/wezterm-media`):
+
+```bash
+~/.config/wezterm/plugins/wezterm-media/helpers/nowplaying-mpris --players spotify,%any
+# Output: Song Title|Artist Name|true|spotify
+~/.config/wezterm/plugins/wezterm-media/helpers/nowplaying-mpris --backend gdbus  # without playerctl
+```
+
 ## Migrating from wezterm-apple-music
 
 [wezterm-apple-music](https://github.com/KevinTCoughlin/wezterm-apple-music)
@@ -204,7 +249,12 @@ or only `color`.
 
 ## How It Works
 
-This plugin uses macOS's private MediaRemote framework to:
+On Linux, `helpers/nowplaying-mpris` reads the MPRIS players on the session
+bus with `playerctl` (or `gdbus`) and prints the same
+`title|artist|playing|player` record as the macOS helper. Media keys run
+`playerctl`.
+
+On macOS, this plugin uses the private MediaRemote framework to:
 
 1. **Query Now Playing info** - The `nowplaying` helper uses `MRMediaRemoteGetNowPlayingInfo` to get currently playing track info from any app
 2. **Send media commands** - The `mediactl` helper simulates media key events (play/pause, next, previous) via CGEvent
@@ -222,6 +272,14 @@ so compatibility cannot be guaranteed across future macOS releases.
   `swiftc` is unavailable
 - On macOS 14 or 15, remove `~/Library/Caches/wezterm-media/nowplaying` to
   force a rebuild
+
+### Nothing shown on Linux
+
+- `playerctl -l` should list your player, and `helpers/nowplaying-mpris`
+  should print its track. If neither does, the player does not speak MPRIS
+  (some need a plugin or setting, e.g. mpv's `mpv-mpris`).
+- Flatpak or Snap WezTerm cannot see the host's session bus players without
+  extra permissions, and cannot run the host's `playerctl`.
 
 ### Media controls not working
 

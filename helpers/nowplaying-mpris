@@ -1,0 +1,334 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# nowplaying-mpris - Now Playing on Linux from MPRIS media players.
+#
+# Part of wezterm-media plugin: https://github.com/KevinTCoughlin/wezterm-media
+#
+# The Linux counterpart of nowplaying.swift, with the same output:
+#
+#   nowplaying-mpris [OPTIONS]
+#       Print one "title|artist|playing|player" line (or an empty line) and exit.
+#   nowplaying-mpris [OPTIONS] --watch OUTPUT HEARTBEAT [INTERVAL]
+#       Stay running and rewrite OUTPUT every INTERVAL seconds (default 1) with
+#       "<unix time>\n<line>\n". Exits once HEARTBEAT has not been touched for
+#       30 seconds, so it goes away when WezTerm does. Only one watcher per
+#       OUTPUT runs at a time (flock on OUTPUT.lock).
+#
+# Options:
+#   --players LIST   Comma-separated player names, most preferred first, as
+#                    `playerctl -l` prints them ("spotify", "firefox"); a name
+#                    also matches its instances ("chromium" matches
+#                    "chromium.instance42"). "%any" stands for every other
+#                    player. Without it, every player counts, with playerctld
+#                    (the most recently active player, when it runs) first.
+#   --ignore LIST    Comma-separated player names never to show.
+#   --backend NAME   auto (default), playerctl or gdbus.
+#
+# Among the candidates, in order, the first Playing player is shown, else the
+# first Paused one; Stopped players are not shown. "player" is the player's
+# instance name, which the plugin maps to an icon and passes back to
+# `playerctl -p` for the media keys.
+#
+# Metadata comes from playerctl when it is installed, else from gdbus (GLib).
+# Every D-Bus query is bounded by QUERY_TIMEOUT seconds and one pass by
+# PASS_BUDGET, so a player whose main loop hangs cannot stall the status bar.
+# The text is untrusted: "|" in it becomes "-" and line breaks become spaces
+# so the record stays one line; the plugin strips any other control characters.
+
+set -uo pipefail
+set -f # player names and lists are split on commas, never globbed
+
+readonly QUERY_TIMEOUT=1
+readonly PASS_BUDGET=2
+readonly IDLE_TIMEOUT=30
+readonly MAX_PLAYERS=8
+readonly NAME_RE='^[A-Za-z0-9_.-]+$'
+
+players=""
+ignore=""
+backend="auto"
+watch_args=()
+
+usage() {
+    echo "Usage: nowplaying-mpris [--players LIST] [--ignore LIST] [--backend auto|playerctl|gdbus]" \
+        "[--watch OUTPUT HEARTBEAT [INTERVAL]]" >&2
+    exit 2
+}
+
+while (( $# )); do
+    case "$1" in
+        --players) (( $# >= 2 )) || usage; players="$2"; shift 2 ;;
+        --ignore) (( $# >= 2 )) || usage; ignore="$2"; shift 2 ;;
+        --backend) (( $# >= 2 )) || usage; backend="$2"; shift 2 ;;
+        --watch)
+            (( $# >= 3 )) || usage
+            watch_args=("$2" "$3" "${4:-1}")
+            break
+            ;;
+        -h|--help) usage ;;
+        *) usage ;;
+    esac
+done
+
+case "$backend" in
+    auto)
+        if command -v playerctl >/dev/null 2>&1; then
+            backend=playerctl
+        elif command -v gdbus >/dev/null 2>&1; then
+            backend=gdbus
+        else
+            backend=none
+        fi
+        ;;
+    playerctl|gdbus) ;;
+    *) usage ;;
+esac
+
+if command -v timeout >/dev/null 2>&1; then
+    bounded() { timeout -k 1 "$QUERY_TIMEOUT" "$@"; }
+else
+    bounded() { "$@"; }
+fi
+
+# Milliseconds since the epoch, for the pass budget.
+now_ms() {
+    local t="${EPOCHREALTIME:-}"
+    if [[ -n "$t" ]]; then
+        t="${t/,/.}"
+        echo $(( ${t%.*} * 1000 + 10#${t#*.} / 1000 ))
+    else
+        echo $(( $(date +%s) * 1000 ))
+    fi
+}
+
+# Untrusted text to one field of the record.
+field() {
+    local value="$1"
+    value="${value//|/-}"
+    value="${value//$'\r'/ }"
+    value="${value//$'\n'/ }"
+    printf '%s' "$value"
+}
+
+list_players() {
+    case "$backend" in
+        playerctl)
+            bounded playerctl --list-all 2>/dev/null
+            ;;
+        gdbus)
+            bounded gdbus call --session --timeout "$QUERY_TIMEOUT" --dest org.freedesktop.DBus \
+                --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListNames 2>/dev/null \
+                | grep -oE "'org\.mpris\.MediaPlayer2\.[A-Za-z0-9_.-]+'" \
+                | sed -e "s/^'org\.mpris\.MediaPlayer2\.//" -e "s/'\$//"
+            ;;
+    esac
+}
+
+# True when player instance $1 is named by pattern $2 ("chromium" matches
+# "chromium.instance42").
+matches() {
+    [[ "$1" == "$2" || "$1" == "$2".* ]]
+}
+
+in_list() {
+    local player="$1" list="$2" name
+    local IFS=,
+    for name in $list; do
+        matches "$player" "$name" && return 0
+    done
+    return 1
+}
+
+# Candidate players, in the order to try them, one per line.
+candidates() {
+    local all=() player name seen=" " ordered=()
+    while IFS= read -r player; do
+        [[ "$player" =~ $NAME_RE ]] || continue
+        [[ -n "$ignore" ]] && in_list "$player" "$ignore" && continue
+        all+=("$player")
+    done < <(list_players)
+
+    if [[ -n "$players" ]]; then
+        local IFS=,
+        for name in $players; do
+            for player in "${all[@]}"; do
+                if [[ "$seen" != *" $player "* ]] && { [[ "$name" == "%any" ]] || matches "$player" "$name"; }; then
+                    ordered+=("$player")
+                    seen+="$player "
+                fi
+            done
+        done
+        unset IFS
+    else
+        for player in "${all[@]}"; do
+            [[ "$player" == playerctld ]] && ordered+=("$player")
+        done
+        for player in "${all[@]}"; do
+            [[ "$player" == playerctld ]] || ordered+=("$player")
+        done
+    fi
+    (( ${#ordered[@]} )) && printf '%s\n' "${ordered[@]:0:MAX_PLAYERS}"
+}
+
+# GVariant text (gdbus output) for an a{sv} metadata dict, to two lines:
+# the title, then the artists joined with ", ". Escapes are decoded; quotes
+# inside strings cannot end them early.
+# shellcheck disable=SC2016 # awk program, not shell
+readonly GVARIANT_AWK='
+function hexval(s,   i, c, v) {
+    v = 0
+    for (i = 1; i <= length(s); i++) {
+        c = index("0123456789abcdef", tolower(substr(s, i, 1)))
+        if (!c) return -1
+        v = v * 16 + c - 1
+    }
+    return v
+}
+function utf8(cp) {
+    if (cp < 32 || cp > 1114111) return " "
+    if (cp < 128) return sprintf("%c", cp)
+    if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + cp % 64)
+    if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + int(cp / 64) % 64, 128 + cp % 64)
+    return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + int(cp / 4096) % 64, 128 + int(cp / 64) % 64, 128 + cp % 64)
+}
+{ text = text (NR > 1 ? "\n" : "") $0 }
+END {
+    n = length(text); k = 0; i = 1
+    while (i <= n) {
+        c = substr(text, i, 1)
+        if (c == "\047" || c == "\"") {
+            q = c; buf = ""; i++
+            while (i <= n) {
+                d = substr(text, i, 1)
+                if (d == q) break
+                if (d == "\\") {
+                    e = substr(text, i + 1, 1); i += 2
+                    if (e == "u") { buf = buf utf8(hexval(substr(text, i, 4))); i += 4 }
+                    else if (e == "U") { buf = buf utf8(hexval(substr(text, i, 8))); i += 8 }
+                    else if (index("abfnrtv", e)) buf = buf " "
+                    else buf = buf e
+                    continue
+                }
+                buf = buf d; i++
+            }
+            T[++k] = "S"; V[k] = buf; i++
+        } else {
+            if (index("[]<>{}:,()", c)) T[++k] = c
+            i++
+        }
+    }
+    title = ""; artist = ""
+    for (j = 1; j <= k - 3; j++) {
+        if (T[j] != "S" || T[j + 1] != ":" || T[j + 2] != "<") continue
+        if (V[j] == "xesam:title" && T[j + 3] == "S") title = V[j + 3]
+        if (V[j] == "xesam:artist") {
+            if (T[j + 3] == "S") artist = V[j + 3]
+            else if (T[j + 3] == "[") {
+                sep = ""
+                for (m = j + 4; m <= k && T[m] != "]"; m++)
+                    if (T[m] == "S") { artist = artist sep V[m]; sep = ", " }
+            }
+        }
+    }
+    gsub(/\n/, " ", title); gsub(/\n/, " ", artist)
+    print title; print artist
+}'
+
+# Status, title and artist of one player: three fields after a random
+# separator, so no metadata can forge the boundaries. Prints nothing on error.
+query_player() {
+    local player="$1" nonce out rest status title artist
+    case "$backend" in
+        playerctl)
+            nonce="@$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')@"
+            [[ ${#nonce} -eq 18 ]] || nonce="@${RANDOM}${RANDOM}${RANDOM}${RANDOM}@"
+            out="$(bounded playerctl --player="$player" metadata \
+                --format "${nonce}{{status}}${nonce}{{xesam:title}}${nonce}{{xesam:artist}}${nonce}" 2>/dev/null)" \
+                || return 0
+            [[ "$out" == "$nonce"*"$nonce" ]] || return 0
+            rest="${out#"$nonce"}"
+            status="${rest%%"$nonce"*}"; rest="${rest#*"$nonce"}"
+            title="${rest%%"$nonce"*}"; rest="${rest#*"$nonce"}"
+            artist="${rest%"$nonce"}"
+            [[ "$artist" != *"$nonce"* ]] || return 0
+            ;;
+        gdbus)
+            local dest="org.mpris.MediaPlayer2.$player" parsed
+            status="$(bounded gdbus call --session --timeout "$QUERY_TIMEOUT" --dest "$dest" \
+                --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get \
+                org.mpris.MediaPlayer2.Player PlaybackStatus 2>/dev/null)" || return 0
+            status="$(grep -oE "'(Playing|Paused|Stopped)'" <<<"$status" | head -1 | tr -d "'")"
+            [[ "$status" == Playing || "$status" == Paused ]] || return 0
+            parsed="$(bounded gdbus call --session --timeout "$QUERY_TIMEOUT" --dest "$dest" \
+                --object-path /org/mpris/MediaPlayer2 --method org.freedesktop.DBus.Properties.Get \
+                org.mpris.MediaPlayer2.Player Metadata 2>/dev/null | LC_ALL=C awk "$GVARIANT_AWK")" || return 0
+            title="${parsed%%$'\n'*}"
+            artist="${parsed#*$'\n'}"
+            [[ "$parsed" == *$'\n'* ]] || artist=""
+            ;;
+        *) return 0 ;;
+    esac
+    [[ "$status" == Playing || "$status" == Paused ]] || return 0
+    printf '%s\n%s\n%s\n' "$status" "$(field "$title")" "$(field "$artist")"
+}
+
+# One "title|artist|playing|player" line, or an empty line.
+query() {
+    local start player result status title artist paused=""
+    start="$(now_ms)"
+    while IFS= read -r player; do
+        (( $(now_ms) - start < PASS_BUDGET * 1000 )) || break
+        # The "." keeps the newline after an empty artist.
+        result="$(query_player "$player"; echo .)"
+        result="${result%.}"
+        status="${result%%$'\n'*}"; result="${result#*$'\n'}"
+        title="${result%%$'\n'*}"; result="${result#*$'\n'}"
+        artist="${result%$'\n'}"
+        [[ -n "$title" ]] || continue
+        local line
+        line="$title|$artist|$([[ "$status" == Playing ]] && echo true || echo false)|$player"
+        if [[ "$status" == Playing ]]; then
+            echo "$line"
+            return
+        elif [[ "$status" == Paused && -z "$paused" ]]; then
+            paused="$line"
+        fi
+    done < <(candidates)
+    echo "$paused"
+}
+
+mtime() {
+    stat -c %Y -- "$1" 2>/dev/null || stat -f %m -- "$1" 2>/dev/null
+}
+
+watch() {
+    local output="$1" heartbeat="$2" interval="$3" now beat line tmp
+    [[ "$interval" =~ ^[0-9]+([.][0-9]+)?$ ]] || interval=1
+    awk -v i="$interval" 'BEGIN { exit !(i < 0.25) }' && interval=0.25
+
+    umask 077
+    mkdir -p -- "$(dirname -- "$output")" || exit 1
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$output.lock" || exit 0
+        flock -n 9 || exit 0 # another watcher already owns this output
+    fi
+    [[ -e "$heartbeat" ]] || : >"$heartbeat"
+
+    while :; do
+        beat="$(mtime "$heartbeat")" || break
+        printf -v now '%(%s)T' -1
+        (( now - beat < IDLE_TIMEOUT )) || break
+        line="$(query)"
+        printf -v now '%(%s)T' -1
+        tmp="$output.$$"
+        printf '%s\n%s\n' "$now" "$line" >"$tmp" && mv -f -- "$tmp" "$output"
+        sleep "$interval"
+    done
+    rm -f -- "$output"
+    exit 0
+}
+
+if (( ${#watch_args[@]} )); then
+    watch "${watch_args[@]}"
+fi
+query

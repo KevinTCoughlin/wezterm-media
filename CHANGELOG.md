@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Linux support through MPRIS. `helpers/nowplaying-mpris` reads players
+  with `playerctl`, or with `gdbus` when playerctl is missing, in the same
+  one-shot and watch modes as the macOS helper. It shows the first Playing
+  player, else the first Paused one, with playerctld's most recent player
+  first. New `players` and `ignore_players` options choose players. Every
+  D-Bus query is bounded (1 s each, 2 s a pass), so a hung player cannot
+  stall the bar. Track text goes through the same UTF-8 repair and control
+  and bidi stripping as on macOS. Media keys are opt-in on Linux (pass a
+  `keys` table or call `setup_keys`) and run `playerctl` on the player that
+  is shown. There are no volume keys or volume display on Linux. `apps` and
+  the built-in icons accept player names. The Linux cache is
+  `~/.cache/wezterm-media`.
 - Add an `apps` option that sets the icon and color per app bundle ID over the
   built-in map. Chromium, Chrome Canary, Firefox Developer Edition, Safari
   Technology Preview, Vivaldi, Opera, Zen and Orion now get the browser icon.
