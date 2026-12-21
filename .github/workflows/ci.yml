@@ -11,7 +11,9 @@ jobs:
   lua-and-shell:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install tools
         # playerctl, gdbus, dbus-run-session and PyGObject for the MPRIS tests
         # on a private bus.
@@ -38,7 +40,9 @@ jobs:
   swift:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Type-check helper
         run: xcrun swiftc -typecheck helpers/nowplaying.swift
       - name: Run helper wrapper
@@ -46,6 +50,7 @@ jobs:
       - name: Run watch mode
         run: |
           dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
           touch "$dir/hb"
           helpers/nowplaying --watch "$dir/out" "$dir/hb" 0.25 &
           pid=$!
