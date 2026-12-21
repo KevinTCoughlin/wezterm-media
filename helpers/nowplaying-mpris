@@ -217,8 +217,12 @@ END {
             i++
         }
     }
-    title = ""; artist = ""
+    title = ""; artist = ""; depth = 0
     for (j = 1; j <= k - 3; j++) {
+        # Only the outer metadata dictionary describes the current track.
+        if (T[j] == "{") depth++
+        if (T[j] == "}") depth--
+        if (depth != 1) continue
         if (T[j] != "S" || T[j + 1] != ":" || T[j + 2] != "<") continue
         if (V[j] == "xesam:title" && T[j + 3] == "S") title = V[j + 3]
         if (V[j] == "xesam:artist") {
