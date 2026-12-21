@@ -200,6 +200,10 @@ printf "(<{'xesam:title': <'Solo'>, 'xesam:artist': <'Single'>}>,)\n" >"$FAKE/sp
 expect "gdbus artist as a string" "Solo|Single|true|spotify" --backend gdbus
 printf "(<{'xesam:title': <'Solo'>, 'xesam:artist': <@as []>}>,)\n" >"$FAKE/spotify.gvariant"
 expect "gdbus empty artist list" "Solo||true|spotify" --backend gdbus
+cat >"$FAKE/spotify.gvariant" <<'EOF'
+(<{'xesam:title': <'Song'>, 'extra': <{'xesam:title': <'Other'>, 'xesam:artist': <['Guest']>}>}>,)
+EOF
+expect "gdbus ignores nested metadata" "Song||true|spotify" --backend gdbus
 printf "(<@a{sv} {}>,)\n" >"$FAKE/spotify.gvariant"
 expect "gdbus empty metadata" "" --backend gdbus
 
