@@ -531,14 +531,20 @@ end
 
 -- playerctl for the media keys on Linux. It targets the player on show (the
 -- helper's last answer), else the `players` preference, else playerctl's
--- own choice (playerctld's most recent player when it runs).
+-- own choice (playerctld's most recent player when it runs), honoring
+-- `ignore_players` whenever falling back from a specific shown player.
 local function playerctl_command(cfg, verb)
   local command = { "playerctl" }
   local shown = state.shown and state.shown.bundle_id
   if valid_player_name(shown) and shown ~= "%any" then
     table.insert(command, "--player=" .. shown)
-  elseif cfg and cfg.players then
-    table.insert(command, "--player=" .. cfg.players)
+  else
+    if cfg and cfg.players then
+      table.insert(command, "--player=" .. cfg.players)
+    end
+    if cfg and cfg.ignore_players then
+      table.insert(command, "--ignore-player=" .. cfg.ignore_players)
+    end
   end
   table.insert(command, verb)
   return command
