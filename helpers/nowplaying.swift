@@ -89,17 +89,33 @@ func modificationDate(_ path: String) -> Date? {
 }
 
 func watch(output: String, heartbeat: String, interval: TimeInterval) -> Never {
+    let outputURL = URL(fileURLWithPath: output)
+    do {
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+    } catch {
+        exit(1)
+    }
+
     let lockFD = open(output + ".lock", O_CREAT | O_RDWR, 0o600)
     guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
         exit(0)  // another watcher already owns this output
     }
 
     if modificationDate(heartbeat) == nil {
+        let heartbeatDir = URL(fileURLWithPath: heartbeat).deletingLastPathComponent()
+        try? FileManager.default.createDirectory(
+            at: heartbeatDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         FileManager.default.createFile(atPath: heartbeat, contents: nil)
     }
 
     let getter = loadGetter()
-    let outputURL = URL(fileURLWithPath: output)
     while true {
         guard
             let beat = modificationDate(heartbeat),
@@ -119,7 +135,8 @@ func watch(output: String, heartbeat: String, interval: TimeInterval) -> Never {
 
 let arguments = CommandLine.arguments
 if arguments.count >= 4, arguments[1] == "--watch" {
-    let interval = arguments.count > 4 ? Double(arguments[4]) ?? 1 : 1
+    let parsed = arguments.count > 4 ? Double(arguments[4]) : nil
+    let interval = (parsed?.isFinite == true) ? parsed! : 1
     watch(output: arguments[2], heartbeat: arguments[3], interval: max(0.25, interval))
 }
 
