@@ -363,6 +363,43 @@ do
     assert(cells(text) == 10, "tick " .. i .. ": accented title must fill 10 cells, got " .. cells(text))
   end
 
+  -- Variation-selector emoji (❤ + U+FE0F -> 2 cells) and ZWJ emoji clusters
+  -- (👩‍👩‍👧 -> 2 cells) must measure cluster width and stay intact while scrolling.
+  do
+    local function cluster_cells(value)
+      -- Model WezTerm's column_width for multi-scalar emoji clusters.
+      local s = value:gsub("👩‍👩‍👧", "XX"):gsub("❤️", "XX")
+      return cells(s)
+    end
+    wezterm.column_width = cluster_cells
+
+    helper_output = string.rep("❤️", 6) .. "||true|x"
+    local heart_ticks = track_text(with({ scroll_width = 10, scroll_speed = 1, scroll_padding = "  " }), 12)
+    assert(heart_ticks[1] ~= string.rep("❤️", 6), "6 VS16 hearts (12 cells) must scroll at width 10")
+    for i, text in ipairs(heart_ticks) do
+      assert(cluster_cells(text) == 10,
+        "tick " .. i .. ": VS16 emoji title must fill 10 cells, got " .. cluster_cells(text) .. ": " .. text)
+    end
+
+    helper_output = "👩‍👩‍👧ab||true|x"
+    local zwj_still = track_text(with({ scroll_width = 4 }), 3)
+    assert(zwj_still[1] == "👩‍👩‍👧ab" and zwj_still[3] == zwj_still[1],
+      "fitting ZWJ emoji title (4 cells) must not scroll: " .. zwj_still[1])
+
+    helper_output = "👩‍👩‍👧abcde||true|x"
+    for i, text in ipairs(track_text(with({ scroll_width = 4, scroll_speed = 1, scroll_padding = "  " }), 20)) do
+      assert(cluster_cells(text) == 4,
+        "tick " .. i .. ": ZWJ title must fill 4 cells, got " .. cluster_cells(text) .. ": " .. text)
+      local stripped = text:gsub("👩‍👩‍👧", "")
+      assert(not stripped:find("\226\128\141", 1, true)
+        and not stripped:find("👩", 1, true)
+        and not stripped:find("👧", 1, true),
+        "tick " .. i .. ": ZWJ emoji was split across marquee window: " .. text)
+    end
+
+    wezterm.column_width = cells
+  end
+
   -- Very long titles stay bounded to the configured width and do not raise.
   helper_output = string.rep("Lorem ipsum 東京 ", 5000) .. "|A|true|x"
   for _, text in ipairs(track_text(with({ scroll_width = 35, scroll_speed = 5 }), 20)) do

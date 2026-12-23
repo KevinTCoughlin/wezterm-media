@@ -195,15 +195,22 @@ local function char_cells(ch)
   return 1
 end
 
--- Split text into display units, each a character plus the zero-width
--- characters after it, so the marquee never detaches a combining mark.
+-- Split text into display units, each a character plus any zero-width
+-- modifiers (combining marks, variation selectors) and ZWJ-joined components,
+-- so the marquee never detaches a modifier or splits a ZWJ emoji and measures
+-- each cluster's combined cell width (e.g. "❤️" is 2 cells, not 1).
 -- Returns the units and their total width in cells.
 local function display_units(value)
+  local has_column_width = type(wezterm.column_width) == "function"
   local units, total = {}, 0
   for ch in value:gmatch("[\0-\127\194-\244][\128-\191]*") do
     local width = char_cells(ch)
-    if width == 0 and #units > 0 then
-      units[#units].text = units[#units].text .. ch
+    if #units > 0 and (width == 0 or (has_column_width and units[#units].text:sub(-3) == "\226\128\141")) then
+      local unit = units[#units]
+      unit.text = unit.text .. ch
+      local combined = char_cells(unit.text)
+      total = total - unit.width + combined
+      unit.width = combined
     else
       table.insert(units, { text = ch, width = width })
       total = total + width
