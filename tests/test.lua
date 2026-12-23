@@ -852,6 +852,33 @@ do
   calls = {}
   leader_linux.keys[2].action()
   assert(table.concat(calls[1], " ") == "playerctl next", "leader next runs playerctl")
+
+  -- When falling back from the shown player, Linux media keys honor
+  -- ignore_players via --ignore-player so ignored players are not controlled.
+  media = load_plugin()
+  local ignored_cfg = {}
+  local ignored_opts = media.apply_to_config(ignored_cfg, {
+    helper_dir = "/fixture", skip_handler = true, helper_mode = "oneshot", refresh_interval = 0,
+    keys = {}, players = { "spotify", "%any" }, ignore_players = { "kdeconnect", "firefox" },
+  })
+  calls = {}
+  ignored_cfg.keys[1].action()
+  assert(table.concat(calls[1], " ") == "playerctl --player=spotify,%any --ignore-player=kdeconnect,firefox play-pause",
+    "fallback keys must pass --ignore-player: " .. table.concat(calls[1], " "))
+  helper_output = "Song|Artist|true|spotify"
+  media.get_status_elements(ignored_opts)
+  calls = {}
+  ignored_cfg.keys[1].action()
+  assert(table.concat(calls[1], " ") == "playerctl --player=spotify play-pause",
+    "explicit shown player needs no --ignore-player: " .. table.concat(calls[1], " "))
+
+  media = load_plugin()
+  local ignored_leader = {}
+  media.setup_keys(ignored_leader, "LEADER", { helper_dir = "/fixture", ignore_players = "kdeconnect" })
+  calls = {}
+  ignored_leader.keys[1].action()
+  assert(table.concat(calls[1], " ") == "playerctl --ignore-player=kdeconnect play-pause",
+    "setup_keys fallback must pass --ignore-player: " .. table.concat(calls[1], " "))
   wezterm.target_triple = "aarch64-apple-darwin"
 end
 
