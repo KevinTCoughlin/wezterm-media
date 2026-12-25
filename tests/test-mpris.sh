@@ -263,6 +263,20 @@ for _ in $(seq 100); do kill -0 "$watcher" 2>/dev/null || break; sleep 0.05; don
 kill -0 "$watcher" 2>/dev/null && fail "watcher ignored a stale heartbeat"
 [[ -e "$out" ]] && fail "watcher left its output behind"
 
+# Missing heartbeat directory: watcher creates it privately and runs normally.
+out="$WORK/cache-hb/nowplaying.out"
+hb="$WORK/missing/nested/hb"
+"$HELPER" --backend playerctl --watch "$out" "$hb" 0.1 &
+watcher=$!
+for _ in $(seq 100); do [[ -s "$out" ]] && break; sleep 0.05; done
+[[ -s "$out" ]] || fail "watcher did not create output with missing heartbeat dir"
+[[ -e "$hb" ]] || fail "watcher did not create missing heartbeat file"
+[[ "$(stat -c %a "$(dirname "$hb")")" == 700 ]] || fail "heartbeat dir is not private"
+touch -d '-1 hour' "$hb"
+for _ in $(seq 100); do kill -0 "$watcher" 2>/dev/null || break; sleep 0.05; done
+kill -0 "$watcher" 2>/dev/null && fail "watcher ignored stale created heartbeat"
+[[ -e "$out" ]] && fail "watcher left output behind after created heartbeat expired"
+
 # Seeded property test: whatever a player reports, one line comes back, and
 # when it is not empty it has four fields, a boolean, and the player's name.
 echo "TEST_SEED=$SEED"

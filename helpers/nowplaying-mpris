@@ -316,7 +316,10 @@ watch() {
         exec 9>"$output.lock" || exit 0
         flock -n 9 || exit 0 # another watcher already owns this output
     fi
-    [[ -e "$heartbeat" ]] || : >"$heartbeat"
+    if [[ ! -e "$heartbeat" ]]; then
+        mkdir -p -- "$(dirname -- "$heartbeat")" || exit 1
+        : >"$heartbeat" || exit 1
+    fi
 
     while :; do
         beat="$(mtime "$heartbeat")" || break
