@@ -205,7 +205,10 @@ local function display_units(value)
   local units, total = {}, 0
   for ch in value:gmatch("[\0-\127\194-\244][\128-\191]*") do
     local width = char_cells(ch)
-    if #units > 0 and (width == 0 or (has_column_width and units[#units].text:sub(-3) == "\226\128\141")) then
+    -- Skin-tone modifiers can occupy cells on their own but modify the preceding emoji.
+    local skin_tone = ch:match("^\240\159\143[\187-\191]$")  -- U+1F3FB..U+1F3FF
+    if #units > 0 and (width == 0 or (has_column_width and
+        (skin_tone or units[#units].text:sub(-3) == "\226\128\141"))) then
       local unit = units[#units]
       unit.text = unit.text .. ch
       local combined = char_cells(unit.text)
