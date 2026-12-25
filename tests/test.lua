@@ -368,10 +368,14 @@ do
   do
     local function cluster_cells(value)
       -- Model WezTerm's column_width for multi-scalar emoji clusters.
-      local s = value:gsub("👩‍👩‍👧", "XX"):gsub("❤️", "XX")
+      local s = value:gsub("👩‍👩‍👧", "XX"):gsub("❤️", "XX"):gsub("👍🏽", "XX")
       return cells(s)
     end
     wezterm.column_width = cluster_cells
+
+    helper_output = "👍🏽👍🏽||true|x"
+    local toned = track_text(with({ scroll_width = 4 }), 1)[1]
+    assert(toned == "👍🏽👍🏽", "fitting skin-tone emoji title must not scroll: " .. toned)
 
     helper_output = string.rep("❤️", 6) .. "||true|x"
     local heart_ticks = track_text(with({ scroll_width = 10, scroll_speed = 1, scroll_padding = "  " }), 12)
