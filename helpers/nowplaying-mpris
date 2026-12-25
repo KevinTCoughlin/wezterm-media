@@ -42,7 +42,7 @@ readonly QUERY_TIMEOUT=1
 readonly PASS_BUDGET=2
 readonly IDLE_TIMEOUT=30
 readonly MAX_PLAYERS=8
-readonly NAME_RE='^[A-Za-z0-9_.-]+$'
+readonly NAME_RE='^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$'
 
 players=""
 ignore=""

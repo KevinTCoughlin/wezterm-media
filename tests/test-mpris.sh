@@ -177,9 +177,14 @@ reset_players
 touch "$FAKE/fail"
 expect "playerctl failing" "" --backend playerctl
 reset_players
+player --evil Playing "Evil" "Bad"
+player .hidden Playing "Hidden" "Bad"
+player a..b Playing "Dots" "Bad"
+player a. Playing "Trailing" "Bad"
+printf '%s\n' 'a b' '../x' >>"$FAKE/players"
 player spotify Playing "Song" "Artist"
-printf '%s\n' '--evil' 'a b' '../x' >>"$FAKE/players"
 expect "odd player names skipped" "Song|Artist|true|spotify" --backend playerctl
+expect "odd player names skipped (gdbus)" "Song|Artist|true|spotify" --backend gdbus
 
 # Hostile metadata: the record stays one line of four fields; the plugin
 # strips the control characters that remain.
