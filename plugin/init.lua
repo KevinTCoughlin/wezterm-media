@@ -320,7 +320,11 @@ local function merge_opts(opts)
   merged.scroll_width = whole(merged.scroll_width, defaults.scroll_width, 1, 1000)
   merged.scroll_speed = whole(merged.scroll_speed, defaults.scroll_speed, 1, 1000)
   if type(merged.scroll_padding) ~= "string" then merged.scroll_padding = defaults.scroll_padding end
-  merged.refresh_interval = math.max(0, tonumber(merged.refresh_interval) or defaults.refresh_interval)
+  local refresh_interval = tonumber(merged.refresh_interval)
+  if not refresh_interval or refresh_interval ~= refresh_interval or math.abs(refresh_interval) == math.huge then
+    refresh_interval = defaults.refresh_interval
+  end
+  merged.refresh_interval = math.max(0, refresh_interval)
   merged.players = player_list(merged.players)
   merged.ignore_players = player_list(merged.ignore_players)
   -- On Linux the media keys are opt-in: only an explicit `keys` table binds them.

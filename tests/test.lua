@@ -442,6 +442,34 @@ do
     assert(ok, "option values must not break the status bar: " .. tostring(err))
   end
 
+  -- Non-finite refresh_interval values must fall back to the default (1s) so
+  -- watch mode never treats stale caches as permanently fresh or passes "inf"
+  -- to the watcher, and NaN does not turn into 0.
+  for _, bad_refresh in ipairs({ math.huge, -math.huge, 0 / 0, "inf", "nan" }) do
+    local resolved = media.apply_to_config({}, {
+      refresh_interval = bad_refresh, skip_handler = true, keys = false,
+    })
+    assert(resolved.refresh_interval == 1,
+      "non-finite refresh_interval=" .. tostring(bad_refresh) .. " must fall back to 1, got "
+      .. tostring(resolved.refresh_interval))
+  end
+  do
+    local stale_media = load_plugin()
+    background = {}
+    local stale_file = assert(io.open(out_path, "w"))
+    stale_file:write((os.time() - 600) .. "\nOld|Song|true|com.apple.Music\n")
+    stale_file:close()
+    local watch_inf = stale_media.apply_to_config({}, {
+      helper_dir = "/fixture", cache_dir = cache_dir, refresh_interval = math.huge,
+      skip_handler = true, keys = false,
+    })
+    assert(#stale_media.get_status_elements(watch_inf) == 0,
+      "watch mode with refresh_interval=math.huge must not display a stale cache")
+    assert(#background == 1 and background[1][5] == "1",
+      "watcher must receive fallback interval 1, got " .. tostring(background[1] and background[1][5]))
+    os.remove(out_path)
+  end
+
   -- Empty fields and separators.
   local function parsed(line)
     helper_output = line
