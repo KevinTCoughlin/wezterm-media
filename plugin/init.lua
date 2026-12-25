@@ -196,27 +196,33 @@ local function char_cells(ch)
 end
 
 -- Split text into display units, each a character plus any zero-width
--- modifiers (combining marks, variation selectors) and ZWJ-joined components,
--- so the marquee never detaches a modifier or splits a ZWJ emoji and measures
--- each cluster's combined cell width (e.g. "❤️" is 2 cells, not 1).
+-- modifiers (combining marks, variation selectors), skin-tone modifiers,
+-- paired Regional Indicator flags, and ZWJ-joined components, so the marquee
+-- never detaches a modifier or splits a multi-scalar emoji and measures each
+-- cluster's combined cell width (e.g. "❤️", "👍🏽", "🇺🇸" are 2 cells).
 -- Returns the units and their total width in cells.
 local function display_units(value)
   local has_column_width = type(wezterm.column_width) == "function"
   local units, total = {}, 0
+  local pending_ri = false
   for ch in value:gmatch("[\0-\127\194-\244][\128-\191]*") do
     local width = char_cells(ch)
     -- Skin-tone modifiers can occupy cells on their own but modify the preceding emoji.
     local skin_tone = ch:match("^\240\159\143[\187-\191]$")  -- U+1F3FB..U+1F3FF
+    -- Regional Indicators pair in twos for country/region flags (U+1F1E6..U+1F1FF).
+    local ri = has_column_width and ch:match("^\240\159\135[\166-\191]$") ~= nil
     if #units > 0 and (width == 0 or (has_column_width and
-        (skin_tone or units[#units].text:sub(-3) == "\226\128\141"))) then
+        (skin_tone or (ri and pending_ri) or units[#units].text:sub(-3) == "\226\128\141"))) then
       local unit = units[#units]
       unit.text = unit.text .. ch
       local combined = char_cells(unit.text)
       total = total - unit.width + combined
       unit.width = combined
+      pending_ri = false
     else
       table.insert(units, { text = ch, width = width })
       total = total + width
+      pending_ri = ri
     end
   end
   return units, total

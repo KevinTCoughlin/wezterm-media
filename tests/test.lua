@@ -363,12 +363,20 @@ do
     assert(cells(text) == 10, "tick " .. i .. ": accented title must fill 10 cells, got " .. cells(text))
   end
 
-  -- Variation-selector emoji (❤ + U+FE0F -> 2 cells) and ZWJ emoji clusters
-  -- (👩‍👩‍👧 -> 2 cells) must measure cluster width and stay intact while scrolling.
+  -- Variation-selector emoji (❤ + U+FE0F -> 2 cells), ZWJ emoji clusters
+  -- (👩‍👩‍👧 -> 2 cells), skin-tone modifiers (👍🏽 -> 2 cells), and Regional
+  -- Indicator flag pairs (🇺🇸, 🇬🇧 -> 2 cells) must measure cluster width and
+  -- stay intact while scrolling.
   do
     local function cluster_cells(value)
       -- Model WezTerm's column_width for multi-scalar emoji clusters.
-      local s = value:gsub("👩‍👩‍👧", "XX"):gsub("❤️", "XX"):gsub("👍🏽", "XX")
+      local s = value
+        :gsub("👩‍👩‍👧", "XX")
+        :gsub("❤️", "XX")
+        :gsub("👍🏽", "XX")
+        :gsub("🇺🇸", "XX")
+        :gsub("🇬🇧", "XX")
+        :gsub("\240\159\135[\166-\191]", "XX")
       return cells(s)
     end
     wezterm.column_width = cluster_cells
@@ -376,6 +384,20 @@ do
     helper_output = "👍🏽👍🏽||true|x"
     local toned = track_text(with({ scroll_width = 4 }), 1)[1]
     assert(toned == "👍🏽👍🏽", "fitting skin-tone emoji title must not scroll: " .. toned)
+
+    helper_output = "🇺🇸🇬🇧ab||true|x"
+    local flag_still = track_text(with({ scroll_width = 6 }), 3)
+    assert(flag_still[1] == "🇺🇸🇬🇧ab" and flag_still[3] == flag_still[1],
+      "fitting flag emoji title (6 cells) must not scroll: " .. flag_still[1])
+
+    helper_output = "🇺🇸🇬🇧abcde||true|x"
+    for i, text in ipairs(track_text(with({ scroll_width = 4, scroll_speed = 1, scroll_padding = "  " }), 20)) do
+      assert(cluster_cells(text) == 4,
+        "tick " .. i .. ": flag title must fill 4 cells, got " .. cluster_cells(text) .. ": " .. text)
+      local stripped = text:gsub("🇺🇸", ""):gsub("🇬🇧", "")
+      assert(not stripped:find("\240\159\135[\166-\191]"),
+        "tick " .. i .. ": flag emoji was split across marquee window: " .. text)
+    end
 
     helper_output = string.rep("❤️", 6) .. "||true|x"
     local heart_ticks = track_text(with({ scroll_width = 10, scroll_speed = 1, scroll_padding = "  " }), 12)
