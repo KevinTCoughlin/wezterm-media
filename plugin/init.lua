@@ -603,8 +603,10 @@ function M.get_status_elements(opts)
     local key = track .. "\0" .. cfg.scroll_padding
     if key ~= state.marquee_key then
       state.marquee_key = key
-      state.track_cells = select(2, display_units(track))
-      state.units = display_units(track .. cfg.scroll_padding)
+      -- Keep padding separate so a trailing ZWJ cannot absorb its first cell.
+      state.units, state.track_cells = display_units(track)
+      local padding = display_units(cfg.scroll_padding)
+      for _, unit in ipairs(padding) do table.insert(state.units, unit) end
     end
     if state.track_cells > cfg.scroll_width then
       local frames
