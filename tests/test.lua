@@ -345,9 +345,11 @@ do
     return merged_opts
   end
 
-  helper_output = "東京\u{200D}||true|x"
-  local trailing = track_text(with({ scroll_width = 2, scroll_speed = 1, scroll_padding = " " }), 2)
-  assert(trailing[2] == "京\u{200D}", "trailing ZWJ hid the last character: [" .. trailing[2] .. "]")
+  for _, artist in ipairs({ "", "Artist" }) do
+    helper_output = "東京\u{200D}|" .. artist .. "|true|x"
+    local trailing = track_text(with({ scroll_width = 2, scroll_speed = 1, scroll_padding = " " }), 2)
+    assert(trailing[2] == "京\u{200D}", "trailing ZWJ hid the last character: [" .. trailing[2] .. "]")
+  end
 
   -- Wide characters: 10 cells, not 10 characters (20 cells).
   helper_output = string.rep("東京事変", 6) .. "|椎名林檎|true|com.apple.Music"
