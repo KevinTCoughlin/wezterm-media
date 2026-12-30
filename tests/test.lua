@@ -351,6 +351,11 @@ do
     assert(trailing[2] == "京\u{200D}", "trailing ZWJ hid the last character: [" .. trailing[2] .. "]")
   end
 
+  helper_output = "東京\u{200D}A||true|x"
+  local mixed = track_text(with({ scroll_width = 2, scroll_speed = 1, scroll_padding = " " }), 3)
+  assert(mixed[2] == "京\u{200D}", "ZWJ before ASCII hid 京: [" .. mixed[2] .. "]")
+  assert(mixed[3] == "A ", "ASCII after ZWJ must scroll independently")
+
   -- Wide characters: 10 cells, not 10 characters (20 cells).
   helper_output = string.rep("東京事変", 6) .. "|椎名林檎|true|com.apple.Music"
   for i, text in ipairs(track_text(with({ scroll_width = 10, scroll_speed = 1 }), 40)) do
