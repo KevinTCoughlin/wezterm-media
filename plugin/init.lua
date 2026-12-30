@@ -211,8 +211,8 @@ local function display_units(value)
     local skin_tone = ch:match("^\240\159\143[\187-\191]$")  -- U+1F3FB..U+1F3FF
     -- Regional Indicators pair in twos for country/region flags (U+1F1E6..U+1F1FF).
     local ri = has_column_width and ch:match("^\240\159\135[\166-\191]$") ~= nil
-    -- A trailing ZWJ must not absorb the space before the artist separator.
-    local joined = #units > 0 and ch ~= " " and units[#units].text:sub(-3) == "\226\128\141"
+    -- ASCII cannot continue an emoji ZWJ sequence, including the artist separator space.
+    local joined = #units > 0 and ch:byte() >= 128 and units[#units].text:sub(-3) == "\226\128\141"
     if #units > 0 and (width == 0 or (has_column_width and
         (skin_tone or (ri and pending_ri) or joined))) then
       local unit = units[#units]
